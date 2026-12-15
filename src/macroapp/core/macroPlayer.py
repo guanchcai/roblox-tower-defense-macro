@@ -13,6 +13,12 @@ from utils.macroCommand import *
 
 POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition
 
+# Waits count from where the macro should be (Task.clock), so the few ms each
+# wake-up is late don't add up. But if the macro falls further behind than this
+# (something stalled), it carries on from now instead of rushing through the next
+# waits to catch up, which would shrink a tap's hold to nothing.
+MAX_CATCH_UP = 0.05  # seconds
+
 def now():
     return time.monotonic()
 
@@ -31,6 +37,7 @@ class Task:
     state: TaskState = TaskState.READY
     wait: WaitUntil | None = None
     deadline: float | None = None
+    clock: float = 0.0                      # when the macro should be now; waits count from here
     result: bool | None = None
     timers: list = field(default_factory=list)
     remaining: float | None = None          # seconds left on its wait, saved while PAUSED
@@ -136,6 +143,7 @@ class MacroPlayer():
             case Play(task):
                 self._stop()  # otherwise the old macro's timers could still wake it
                 self.task = task
+                task.clock = now()
                 self._make_ready(task)
             case CheckDone(task, result, error):
                 self._on_check_done(task, result, error)
@@ -219,7 +227,12 @@ class MacroPlayer():
         """Sleeps for info.duration miliseconds"""
         self.task.state = TaskState.SLEEPING
         task = self.task # we save tasks beforehand so that the look up is done before firing
-        task.deadline = now() + info.duration / 1000
+        if now() - task.clock > MAX_CATCH_UP:
+            task.clock = now()  # fell far behind: carry on from here
+        # Count from where the macro should be, not from now: now() includes how late
+        # this wake-up was, and every later wait would inherit it
+        task.clock += info.duration / 1000
+        task.deadline = task.clock
         self._add_timer(task, task.deadline, lambda: self._make_ready(task))
 
     def _wait_cond(self, info: WaitUntil):
@@ -252,26 +265,26 @@ class MacroPlayer():
         if error is not None:
             # some error has occured
             # TODO: print out the error, for now continue on like usual
-            task.result = False
-            self._cancel_timers(task)
-            self._make_ready(task)
+            self._finish_wait_until(task, False)
             return
 
         if result == False:
             self._add_timer(task, now() + POLL_INTERVAL, lambda: self._start_check(task))
             return
 
-        task.result = True
-        self._cancel_timers(task)
-        self._make_ready(task)
+        self._finish_wait_until(task, True)
 
     def _on_timeout(self, task):
         if task.state != TaskState.BLOCKED:
             return
 
         # TODO: print out error
-        task.result = False
+        self._finish_wait_until(task, False)
+
+    def _finish_wait_until(self, task, result):
+        task.result = result
         self._cancel_timers(task)
+        task.clock = now()  # it ended at an unpredictable time: later waits count from here
         self._make_ready(task)
 
     def _pause(self):
@@ -295,6 +308,7 @@ class MacroPlayer():
         # TODO: press down again the keys / mouse buttons released in _pause
         task.deadline = now() + task.remaining
         if task.paused_from == TaskState.SLEEPING:
+            task.clock = task.deadline  # the pause shifted the whole macro later
             task.state = TaskState.SLEEPING
             self._add_timer(task, task.deadline, lambda: self._make_ready(task))
         else:

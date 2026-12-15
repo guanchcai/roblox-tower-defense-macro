@@ -638,6 +638,58 @@ class TestToMacro(RecorderTest):
         ])
 
 
+# ---------------------------------------------------------------- trimmed
+
+def short(recording):
+    """Steps as (time, "down"/"up", key or (x, y))."""
+    out = []
+    for s in recording:
+        what = s.cmd.key if s.cmd.input_type == InputType.KEY else (s.cmd.x, s.cmd.y)
+        out.append((s.time, s.cmd.press_type.name.lower(), what))
+    return out
+
+
+class TestTrimmed(RecorderTest):
+    def test_stop_sets_length(self):
+        self.start()
+        time.sleep(0.2)
+        rec = self.rec.stop()
+        self.assertAlmostEqual(rec.length, 200, delta=TOLERANCE)
+
+    def test_drops_the_end(self):
+        rec = Recording(False, None, [key_down(100, "a"), key_up(150, "a"),
+                                      mouse_down(1500, 5, 5), mouse_up(1550, 5, 5)], 2000)
+        trimmed = rec.trimmed(1000)
+        self.assertEqual(short(trimmed), [(100, "down", "a"), (150, "up", "a")])
+        self.assertEqual(trimmed.length, 1000)
+
+    def test_releases_what_the_cut_left_held(self):
+        rec = Recording(False, None, [key_down(100, "w"), mouse_down(500, 5, 5),
+                                      key_down(800, "e"), key_up(1200, "w"),
+                                      mouse_up(1300, 9, 9), key_up(1400, "e")], 2000)
+        self.assertEqual(short(rec.trimmed(1000)), [
+            (100, "down", "w"), (500, "down", (5, 5)), (800, "down", "e"),
+            (1000, "up", "e"), (1000, "up", "w"),  # keys sorted by name
+            (1000, "up", (5, 5)),                  # where it was pressed: not a drag
+        ])
+
+    def test_keeps_settings(self):
+        rec = Recording(True, AREA, [], 3000).trimmed(1000)
+        self.assertTrue(rec.text_based)
+        self.assertIs(rec.area, AREA)
+
+    def test_trimming_more_than_the_length_leaves_nothing(self):
+        rec = Recording(False, None, [key_down(100, "a"), key_up(150, "a")], 500)
+        trimmed = rec.trimmed(1000)
+        self.assertEqual(len(trimmed), 0)
+        self.assertEqual(trimmed.length, 0)
+
+    def test_does_not_change_the_original(self):
+        rec = Recording(False, None, [key_down(100, "w")], 2000)
+        rec.trimmed(1500)
+        self.assertEqual(short(rec), [(100, "down", "w")])
+
+
 # ---------------------------------------------------------------- real pynput / mss
 
 class TestRealScreen(unittest.TestCase):

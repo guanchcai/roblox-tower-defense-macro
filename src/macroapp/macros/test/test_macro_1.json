@@ -1,0 +1,19 @@
+[
+    {"type": "wait", "duration": 3000, "comment": "3 s to click into a text editor such as Notepad"},
+
+    {"type": "tap", "key": "h"},
+    {"type": "tap", "key": "i"},
+    {"type": "wait", "duration": 500},
+    {"type": "tap", "key": "enter"},
+
+    {"type": "wait_until", "max_duration": 2000, "condition": "always",
+     "comment": "placeholder condition that is always true, so this passes at once"},
+
+    {"type": "key", "press": "down", "key": "shift", "comment": "hold shift while tapping to type OK"},
+    {"type": "tap", "key": "o"},
+    {"type": "tap", "key": "k"},
+    {"type": "key", "press": "up", "key": "shift"},
+    {"type": "wait", "duration": 500},
+
+    {"type": "click", "x": 1440, "y": 900, "comment": "click the middle of a 2880x1800 screen"}
+]

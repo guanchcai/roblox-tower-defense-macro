@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from utils.area import Area
-from utils.macroCommand import DEFAULT_HOLD_MS, CommandInfo, InputType, PressType
+from utils.macroCommand import DEFAULT_HOLD_MS, ActionCommand, CommandInfo, InputType, PressType
 
 # the maximum amount of time before a key press is parsed as held
 TAP_THRESHHOLD = 300
@@ -32,6 +32,7 @@ class Recording:
     text_based: bool
     area: Area | None  # the recording area; None means the whole screen
     steps: list[TimeStamp] = field(default_factory=list)
+    length: int = 0  # ms from start to stop, set when recording stops
 
     def add(self, stamp):
         self.steps.append(stamp)
@@ -39,6 +40,36 @@ class Recording:
     def __len__(self): return len(self.steps)
     def __iter__(self): return iter(self.steps)
     def __getitem__(self, i): return self.steps[i]
+
+    def trimmed(self, ms):
+        """A copy without the last `ms` ms, e.g. the click on a Stop button.
+
+        Anything pressed before the cut but released after it is released at the
+        cut, so playing it back doesn't leave a key or the mouse held down.
+        """
+        cut = max(self.length - ms, 0)
+        kept = [step for step in self.steps if step.time <= cut]
+
+        held_keys = set()
+        mouse_down_at = None  # (x, y) while the mouse is held
+        for step in kept:
+            cmd = step.cmd
+            down = cmd.press_type == PressType.DOWN
+            if cmd.input_type == InputType.KEY:
+                if down:
+                    held_keys.add(cmd.key)
+                else:
+                    held_keys.discard(cmd.key)
+            else:
+                mouse_down_at = (cmd.x, cmd.y) if down else None
+
+        for key in sorted(held_keys):
+            kept.append(TimeStamp(cut, ActionCommand(InputType.KEY, PressType.UP, 0, 0, key)))
+        if mouse_down_at is not None:
+            x, y = mouse_down_at  # release where it was pressed, so it isn't a drag
+            kept.append(TimeStamp(cut, ActionCommand(InputType.MOUSE, PressType.UP, x, y, "")))
+
+        return Recording(self.text_based, self.area, kept, cut)
 
     def to_macro(self):
         """Converts the recording into macro entries: the list of dicts a macro JSON file holds.

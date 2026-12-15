@@ -105,6 +105,7 @@ class Recorder:
                 self._add(ActionCommand(InputType.MOUSE, PressType.UP, x, y, ""))
             self._held_keys.clear()
             self._mouse_held = False
+            self._recording.length = int((now() - self._start_time) * 1000)
         self._sct.close()
         self._sct = None
         return self._recording

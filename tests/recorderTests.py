@@ -13,6 +13,7 @@ the tests ran would end up in the recordings.) TestRealScreen and
 TestRealListeners at the end use the real ones, only to check they start,
 stop and grab.
 """
+import json
 import sys
 import threading
 import time
@@ -32,7 +33,9 @@ from core.recorder import IGNORED_KEYS, Recorder, key_name  # noqa: E402
 from utils.area import Area  # noqa: E402
 from utils.areaTypes import AreaType  # noqa: E402
 from utils.gameController import is_valid_key  # noqa: E402
-from utils.macroCommand import InputType, PressType  # noqa: E402
+from utils.macroCommand import (ActionCommand, CommandType, InputType,  # noqa: E402
+                                PressType, commands_from_dict)
+from utils.recording import TAP_THRESHHOLD, Recording, TimeStamp  # noqa: E402
 
 TOLERANCE = 60  # ms
 
@@ -360,6 +363,16 @@ class TestStartStop(RecorderTest):
         self.assertEqual(len(rec), 2)
         self.assertIs(self.rec.stop(), rec)  # stopping twice is harmless
 
+    def test_recording_keeps_settings(self):
+        self.start(AREA, text_based=True)
+        rec = self.rec.stop()
+        self.assertTrue(rec.text_based)
+        self.assertIs(rec.area, AREA)
+        self.start()
+        rec = self.rec.stop()
+        self.assertFalse(rec.text_based)
+        self.assertIsNone(rec.area)
+
     def test_start_twice_keeps_listeners(self):
         rec = self.start()
         listener = rec._mouse_listener
@@ -473,6 +486,156 @@ class TestScreenshots(RecorderTest):
         self.start(AREA, text_based=True)
         self.down(900, 900)
         self.assertEqual(self.fake_mss.grabs, [])
+
+
+# ---------------------------------------------------------------- to_macro
+
+def key_down(t, key):
+    return TimeStamp(t, ActionCommand(InputType.KEY, PressType.DOWN, 0, 0, key))
+
+def key_up(t, key):
+    return TimeStamp(t, ActionCommand(InputType.KEY, PressType.UP, 0, 0, key))
+
+def mouse_down(t, x, y):
+    return TimeStamp(t, ActionCommand(InputType.MOUSE, PressType.DOWN, x, y, ""))
+
+def mouse_up(t, x, y):
+    return TimeStamp(t, ActionCommand(InputType.MOUSE, PressType.UP, x, y, ""))
+
+def macro(*steps):
+    return Recording(False, None, list(steps)).to_macro()
+
+
+class TestToMacro(RecorderTest):
+    def test_empty(self):
+        self.assertEqual(macro(), [])
+
+    def test_tap(self):
+        self.assertEqual(macro(key_down(100, "e"), key_up(160, "e")), [
+            {"type": "wait", "duration": 100},
+            {"type": "tap", "key": "e", "hold": 60},
+        ])
+
+    def test_click(self):
+        self.assertEqual(macro(mouse_down(0, 200, 100), mouse_up(40, 200, 100)), [
+            {"type": "click", "x": 200, "y": 100, "hold": 40},
+        ])
+
+    def test_long_hold_stays_down_and_up(self):
+        self.assertEqual(macro(key_down(0, "w"), key_up(1000, "w")), [
+            {"type": "key", "press": "down", "key": "w"},
+            {"type": "wait", "duration": 1000},
+            {"type": "key", "press": "up", "key": "w"},
+        ])
+
+    def test_threshold(self):
+        at = macro(key_down(0, "e"), key_up(TAP_THRESHHOLD, "e"))
+        over = macro(key_down(0, "e"), key_up(TAP_THRESHHOLD + 1, "e"))
+        self.assertEqual([e["type"] for e in at], ["tap"])
+        self.assertEqual([e["type"] for e in over], ["key", "wait", "key"])
+
+    def test_key_held_while_pressing_another(self):
+        # Shift+A: turning shift into a tap would release it before A is pressed
+        self.assertEqual(macro(key_down(0, "shift"), key_down(50, "a"),
+                               key_up(100, "a"), key_up(150, "shift")), [
+            {"type": "key", "press": "down", "key": "shift"},
+            {"type": "wait", "duration": 50},
+            {"type": "tap", "key": "a", "hold": 50},
+            {"type": "wait", "duration": 50},
+            {"type": "key", "press": "up", "key": "shift"},
+        ])
+
+    def test_rollover_becomes_taps(self):
+        # typing fast: b pressed before a is released. b is pushed back until a's tap
+        # ends, but still releases at its recorded time (150)
+        self.assertEqual(macro(key_down(0, "a"), key_down(20, "b"),
+                               key_up(60, "a"), key_up(150, "b")), [
+            {"type": "tap", "key": "a", "hold": 60},
+            {"type": "tap", "key": "b", "hold": 90},
+        ])
+
+    def test_pushed_back_tap_held_at_least_default(self):
+        # b's recorded release (120) is only 40 ms after a's tap ends: hold 50 instead
+        self.assertEqual(macro(key_down(0, "a"), key_down(40, "b"),
+                               key_up(80, "a"), key_up(120, "b")), [
+            {"type": "tap", "key": "a", "hold": 80},
+            {"type": "tap", "key": "b", "hold": 50},
+        ])
+
+    def test_three_key_rollover(self):
+        entries = macro(key_down(0, "q"), key_down(30, "w"), key_down(60, "e"),
+                        key_up(90, "q"), key_up(120, "w"), key_up(200, "e"))
+        self.assertEqual([(e["type"], e.get("key")) for e in entries],
+                         [("tap", "q"), ("tap", "w"), ("tap", "e")])
+
+    def test_quick_modifier_stays_down_and_up(self):
+        self.assertEqual(macro(key_down(0, "shift"), key_up(100, "shift")), [
+            {"type": "key", "press": "down", "key": "shift"},
+            {"type": "wait", "duration": 100},
+            {"type": "key", "press": "up", "key": "shift"},
+        ])
+
+    def test_tap_during_long_hold(self):
+        # holding W to move while tapping E: W stays held around the tap
+        self.assertEqual(macro(key_down(0, "w"), key_down(100, "e"),
+                               key_up(150, "e"), key_up(2000, "w")), [
+            {"type": "key", "press": "down", "key": "w"},
+            {"type": "wait", "duration": 100},
+            {"type": "tap", "key": "e", "hold": 50},
+            {"type": "wait", "duration": 1850},
+            {"type": "key", "press": "up", "key": "w"},
+        ])
+
+    def test_key_tap_overlapping_click(self):
+        entries = macro(key_down(0, "e"), mouse_down(10, 5, 5), key_up(50, "e"), mouse_up(60, 5, 5))
+        self.assertEqual([e["type"] for e in entries], ["tap", "click"])
+
+    def test_drag_stays_down_and_up(self):
+        self.assertEqual(macro(mouse_down(0, 10, 10), mouse_up(50, 20, 20)), [
+            {"type": "mouse", "press": "down", "x": 10, "y": 10},
+            {"type": "wait", "duration": 50},
+            {"type": "mouse", "press": "up", "x": 20, "y": 20},
+        ])
+
+    def test_wait_measured_from_end_of_tap(self):
+        self.assertEqual(macro(key_down(0, "a"), key_up(50, "a"),
+                               key_down(250, "b"), key_up(300, "b")), [
+            {"type": "tap", "key": "a", "hold": 50},
+            {"type": "wait", "duration": 200},
+            {"type": "tap", "key": "b", "hold": 50},
+        ])
+
+    def test_same_time_no_wait(self):
+        entries = macro(key_down(0, "shift"), mouse_down(0, 5, 5), key_up(0, "shift"))
+        self.assertNotIn("wait", [e["type"] for e in entries])
+
+    def test_total_time_kept(self):
+        steps = [key_down(120, "shift"), key_down(200, "a"), key_up(260, "a"),
+                 mouse_down(900, 5, 5), mouse_up(950, 5, 5), key_up(1400, "shift"),
+                 key_down(1500, "w"), key_up(3000, "w")]
+        total = sum(e.get("duration", 0) + e.get("hold", 0) for e in macro(*steps))
+        self.assertEqual(total, 3000)
+
+    def test_loads_as_commands(self):
+        # what to_macro writes, the macro loader must accept, and in the same order
+        self.start()
+        self.press(Key.shift)
+        self.tap(letter("a"))
+        self.release(Key.shift)
+        self.down(200, 100)
+        self.up(200, 100)
+        self.press(letter("w"))  # still held at stop
+        entries = self.rec.stop().to_macro()
+        json.dumps(entries)  # must be saveable
+        commands = [c for entry in entries for c in commands_from_dict(entry)]
+        actions = [(c.info.input_type, c.info.press_type, c.info.key or (c.info.x, c.info.y))
+                   for c in commands if c.type == CommandType.ACTION]
+        down, up, key, mouse = PressType.DOWN, PressType.UP, InputType.KEY, InputType.MOUSE
+        self.assertEqual(actions, [
+            (key, down, "shift"), (key, down, "a"), (key, up, "a"), (key, up, "shift"),
+            (mouse, down, (200, 100)), (mouse, up, (200, 100)),
+            (key, down, "w"), (key, up, "w"),
+        ])
 
 
 # ---------------------------------------------------------------- real pynput / mss

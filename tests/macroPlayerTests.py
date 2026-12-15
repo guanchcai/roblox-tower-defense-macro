@@ -329,6 +329,54 @@ class TestPauseResume(PlayerTest):
         self.assert_clicks([(0.3, 1)])
 
 
+class SlowKeyDown(MockController):
+    """key_down takes `seconds` once, like an input call that stalls."""
+
+    def __init__(self, seconds):
+        super().__init__()
+        self.seconds = seconds
+
+    def key_down(self, key):
+        super().key_down(key)
+        time.sleep(self.seconds)
+        self.seconds = 0
+
+
+class TestDrift(PlayerTest):
+    def test_many_waits_do_not_add_up(self):
+        """40 waits of 50 ms: each wake-up is a few ms late, but that mustn't build up."""
+        cmds = []
+        for i in range(1, 41):
+            cmds += [wait(50), click(i)]
+        task = self.player.play(cmds)
+        self.wait_for(task)
+        self.assert_clicks([(0.05 * i, i) for i in range(1, 41)])
+
+    def test_stall_does_not_shrink_next_wait(self):
+        """After falling far behind, a tap's hold still lasts its full 50 ms."""
+        self.ct = self.player.ct = SlowKeyDown(0.2)
+        task = self.player.play([key_down("e"), wait(50), key_up("e")])
+        self.wait_for(task)
+        (down_t, _, _), (up_t, _, _) = self.ct.events
+        self.assertGreaterEqual(up_t - down_t, 0.2 + 0.04)
+
+    def test_wait_after_wait_until_counts_from_its_end(self):
+        task = self.player.play([wait_until(2000, TrueAfter(0.3)), wait(1000), click(1)])
+        self.wait_for(task)
+        (t, _), = self.ct.clicks()
+        self.assertAlmostEqual(t, 1.35, delta=TOLERANCE)  # condition met at ~0.3-0.4 s
+
+    def test_waits_after_resume_count_from_resume(self):
+        """Paused 0.1 s in for 0.5 s: every later click moves 0.5 s later."""
+        task = self.player.play([wait(300), click(1), wait(300), click(2), wait(300), click(3)])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.6)
+        self.player.resume()
+        self.wait_for(task)
+        self.assert_clicks([(0.8, 1), (1.1, 2), (1.4, 3)])
+
+
 class TestStop(PlayerTest):
     def test_stop_during_wait(self):
         task = self.player.play([click(1), wait(500), click(2)])

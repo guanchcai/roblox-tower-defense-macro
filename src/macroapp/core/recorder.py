@@ -1,29 +1,16 @@
 import sys
 import threading
 import time
-from dataclasses import dataclass
 
 import mss
 import numpy as np
 from pynput import mouse, keyboard
 
-from utils.area import Area
 # Importing macroCommand also imports pyautogui, which makes this process
 # DPI-aware on Windows, so pynput reports real pixels like pyautogui uses.
-from utils.macroCommand import CommandInfo, ActionCommand, InputType, PressType
+from utils.macroCommand import ActionCommand, InputType, PressType
 from utils.gameController import is_valid_key
-
-@dataclass(frozen=True, eq=False)
-class Screenshot:
-    x: int  # where the image's top-left corner was on the screen
-    y: int
-    image: np.ndarray  # BGR, ready for ScreenReader.read_image(image, x, y)
-
-@dataclass(frozen=True)
-class TimeStamp:
-    time: int  # ms since recording started
-    cmd: CommandInfo
-    screenshot: Screenshot | None = None  # the screen just before a mouse down
+from utils.recording import Recording, Screenshot, TimeStamp
 
 def now():
     return time.monotonic()
@@ -73,7 +60,7 @@ class Recorder:
         """area: only record clicks inside this Area; None records the whole screen."""
         self.recording_area = area
         self._is_recording = False
-        self._recording = []
+        self._recording = Recording(text_based, area)
         self._start_time = 0.0
         self._lock = threading.Lock()  # the mouse and keyboard listeners are two threads
         self._held_keys = set()
@@ -87,7 +74,7 @@ class Recorder:
     def start(self):
         if self._is_recording:
             return
-        self._recording = []
+        self._recording = Recording(self._text_based, self.recording_area)
         self._held_keys = set()
         self._mouse_held = False
         self._sct = mss.MSS()
@@ -100,7 +87,7 @@ class Recorder:
         self._keyboard_listener.start()
 
     def stop(self):
-        """Stops recording and returns the list of TimeStamps."""
+        """Stops recording and returns the Recording."""
         if not self._is_recording:
             return self._recording
         self._is_recording = False
@@ -128,7 +115,7 @@ class Recorder:
     def _add(self, cmd, screenshot=None):
         # Call with self._lock held; taking the time inside the lock keeps the list in order
         ms = int((now() - self._start_time) * 1000)
-        self._recording.append(TimeStamp(ms, cmd, screenshot))
+        self._recording.add(TimeStamp(ms, cmd, screenshot))
 
     def _capture(self, x, y):
         """Screenshot of the recording area, or with no area, the monitor (x, y) is on."""

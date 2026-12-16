@@ -82,7 +82,7 @@ class Macro:
                         raise ValueError('"run" needs a "macro" naming the macro to run')
                     commands.extend(self._expand(game_folder, other, chain + [name]))
                 else:
-                    commands.extend(commands_from_dict(entry))
+                    commands.extend(commands_from_dict(entry, game_folder.name))
             except ValueError as error:
                 # a run's own file and command are already in the message
                 shown = "" if is_run else f" ({entry})"

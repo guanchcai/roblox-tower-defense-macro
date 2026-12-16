@@ -1,0 +1,254 @@
+"""Tests for FindText (the condition behind click_text) and loading click_text.
+
+Run with:
+    python tests/waitConditionTests.py
+
+Nothing real is used: the screen is a FakeReader holding a list of text
+boxes, the Roblox window comes from a fake robloxWindow module, and
+memory/<game>.json is written to a temporary folder.
+"""
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "macroapp"))
+
+import core.macro as macroModule  # noqa: E402
+import utils.gameProfile as gameProfile  # noqa: E402
+import utils.waitCondition as waitCondition  # noqa: E402
+from core.macro import Macro  # noqa: E402
+from utils.area import Area  # noqa: E402
+from utils.areaTypes import AreaType  # noqa: E402
+from utils.macroCommand import (CommandType, PressType,  # noqa: E402
+                                commands_from_dict, DEFAULT_FIND_MS, DEFAULT_HOLD_MS)
+from utils.waitCondition import FindText, SEARCH_PADDING  # noqa: E402
+
+WINDOW = Area("Roblox", 1000, 100, 1920, 1080, AreaType.READABLE)
+
+
+def text_box(text, x, y, w=100, h=40):
+    return Area(text, x, y, w, h, AreaType.READABLE, text)
+
+
+class FakeReader:
+    """What's on screen is `self.screen`, a list of text boxes. read() returns
+    the boxes fully inside the region, like OCR on a screenshot of it."""
+
+    def __init__(self):
+        self.screen = []
+        self.reads = []  # (x, y, w, h) of each read
+
+    def read(self, x, y, w, h, **kwargs):
+        self.reads.append((x, y, w, h))
+        return [b for b in self.screen
+                if b.x >= x and b.y >= y and b.x + b.w <= x + w and b.y + b.h <= y + h]
+
+
+class FindTextTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+        self.reader = FakeReader()
+        self.window = WINDOW
+        fake_window_module = types.ModuleType("utils.robloxWindow")
+        fake_window_module.get_roblox_area = lambda: self.window
+        for patcher in (
+            mock.patch.object(gameProfile, "MEMORY_DIR", self.tmp / "memory"),
+            mock.patch.object(macroModule, "MACROS_DIR", self.tmp / "macros"),
+            mock.patch.object(waitCondition, "_reader", self.reader),
+            mock.patch.dict(sys.modules, {"utils.robloxWindow": fake_window_module}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.profile = gameProfile.GameProfile("tower")
+        self.profile.add_button("lobby", "play", "Play")
+        self.profile.add_button("in_game", "play", "Play")
+        self.profile.save()
+
+    def store(self, screen, name, box):
+        self.profile.update_button(screen, name, box, WINDOW)
+        self.profile.save()
+
+    def stored(self, screen="lobby", name="play"):
+        return gameProfile.GameProfile.load("tower").positions.get("1920x1080", {}) \
+            .get(screen, {}).get(name)
+
+    def whole_window(self):
+        return (WINDOW.x, WINDOW.y, WINDOW.w, WINDOW.h)
+
+
+class TestFindText(FindTextTest):
+    def test_not_on_screen(self):
+        self.reader.screen = [text_box("Shop", 1100, 200)]
+        find = FindText("tower", "lobby", "play")
+        self.assertFalse(find.is_met())
+        self.assertIsNone(find.found)
+
+    def test_no_window_does_not_read(self):
+        self.window = None
+        self.assertFalse(FindText("tower", "lobby", "play").is_met())
+        self.assertEqual(self.reader.reads, [])
+
+    def test_never_found_reads_whole_window_and_stores_it(self):
+        play = text_box("Play", 1800, 700)
+        self.reader.screen = [play]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, play)
+        self.assertEqual(self.reader.reads, [self.whole_window()])
+        self.assertEqual(self.stored(), {"x": 800, "y": 600, "w": 100, "h": 40})
+
+    def test_stored_and_still_there_reads_only_around_it(self):
+        play = text_box("Play", 1800, 700)
+        self.store("lobby", "play", play)
+        self.reader.screen = [play]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, play)
+        p = SEARCH_PADDING
+        self.assertEqual(self.reader.reads, [(1800 - p, 700 - p, 100 + 2 * p, 40 + 2 * p)])
+
+    def test_moved_reads_whole_window_and_stores_new_place(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        moved = text_box("Play", 1200, 300)
+        self.reader.screen = [moved]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, moved)
+        self.assertEqual(len(self.reader.reads), 2)
+        self.assertEqual(self.reader.reads[1], self.whole_window())
+        self.assertEqual(self.stored(), {"x": 200, "y": 200, "w": 100, "h": 40})
+
+    def test_search_around_stored_stays_inside_window(self):
+        corner = text_box("Play", WINDOW.x + 5, WINDOW.y + 5)
+        self.store("lobby", "play", corner)
+        self.reader.screen = [corner]
+        self.assertTrue(FindText("tower", "lobby", "play").is_met())
+        x, y, w, h = self.reader.reads[0]
+        self.assertEqual((x, y), (WINDOW.x, WINDOW.y))
+
+    def test_screens_have_their_own_positions(self):
+        lobby_play = text_box("Play", 1800, 700)
+        self.store("lobby", "play", lobby_play)
+        game_play = text_box("Play", 1050, 1100)
+        self.reader.screen = [game_play]
+        find = FindText("tower", "in_game", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, game_play)
+        self.assertEqual(self.reader.reads, [self.whole_window()])  # lobby's place not used
+        self.assertEqual(self.stored("lobby"), {"x": 800, "y": 600, "w": 100, "h": 40})
+
+    def test_whole_text_only(self):
+        self.reader.screen = [text_box("Replay", 1200, 300), text_box("Play now", 1400, 300)]
+        self.assertFalse(FindText("tower", "lobby", "play").is_met())
+
+    def test_case_and_spacing_ignored(self):
+        self.profile.add_button("lobby", "next", "Next  Layer")
+        self.profile.save()
+        self.reader.screen = [text_box(" NEXT layer", 1200, 300)]
+        self.assertTrue(FindText("tower", "lobby", "next").is_met())
+
+    def test_two_matches_picks_closest_to_stored(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        near = text_box("Play", 1850, 750)  # outside the padded search, so a whole-window read
+        far = text_box("Play", 1100, 200)
+        self.reader.screen = [far, near]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, near)
+
+    def test_found_cleared_when_next_check_fails(self):
+        self.reader.screen = [text_box("Play", 1800, 700)]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.reader.screen = []
+        self.assertFalse(find.is_met())
+        self.assertIsNone(find.found)
+
+    def test_window_size_change_searches_again(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        self.window = Area("Roblox", 1000, 100, 1280, 720, AreaType.READABLE)
+        self.reader.screen = [text_box("Play", 1500, 500)]
+        self.assertTrue(FindText("tower", "lobby", "play").is_met())
+        self.assertEqual(self.reader.reads, [(1000, 100, 1280, 720)])
+        saved = gameProfile.GameProfile.load("tower").positions
+        self.assertEqual(saved["1280x720"]["lobby"]["play"], {"x": 500, "y": 400, "w": 100, "h": 40})
+        self.assertEqual(saved["1920x1080"]["lobby"]["play"]["x"], 800)  # old size kept
+
+    def test_button_removed_from_file(self):
+        find = FindText("tower", "lobby", "play")
+        self.profile.buttons["lobby"].pop("play")
+        self.profile.save()
+        with self.assertRaises(KeyError):
+            find.is_met()
+
+
+class TestLoadClickText(FindTextTest):
+    def entry(self, **extra):
+        return {"type": "click_text", "screen": "lobby", "button": "play", **extra}
+
+    def test_expands_to_find_then_click(self):
+        wait_till, down, hold, up = commands_from_dict(self.entry(hold=80, wait_duration=5000),
+                                                       "tower")
+        find = wait_till.info.condition
+        self.assertEqual(wait_till.type, CommandType.WAIT_UNTIL)
+        self.assertEqual((find.game, find.screen, find.button), ("tower", "lobby", "play"))
+        self.assertEqual(wait_till.info.max_duration, 5000)
+        self.assertEqual((down.info.press_type, up.info.press_type), (PressType.DOWN, PressType.UP))
+        self.assertIs(down.info.target, find)
+        self.assertIs(up.info.target, find)
+        self.assertEqual(hold.info.duration, 80)
+
+    def test_defaults(self):
+        wait_till, _, hold, _ = commands_from_dict(self.entry(), "tower")
+        self.assertEqual(wait_till.info.max_duration, DEFAULT_FIND_MS)
+        self.assertEqual(hold.info.duration, DEFAULT_HOLD_MS)
+
+    def test_each_click_text_has_its_own_find(self):
+        a = commands_from_dict(self.entry(), "tower")
+        b = commands_from_dict(self.entry(), "tower")
+        self.assertIsNot(a[0].info.condition, b[0].info.condition)
+
+    def test_bad_entries(self):
+        bad = [
+            (self.entry(), None, "needs to know the game"),
+            ({"type": "click_text", "button": "play"}, "tower", 'needs a "screen" and a "button"'),
+            ({"type": "click_text", "screen": "lobby"}, "tower", 'needs a "screen" and a "button"'),
+            (self.entry(button="shop"), "tower", "no button called 'shop'"),
+            (self.entry(screen="game_end"), "tower", "on screen 'game_end'"),
+            (self.entry(wait_duration="soon"), "tower", "wait_duration"),
+            (self.entry(hold="long"), "tower", "long"),
+        ]
+        for entry, game, message in bad:
+            with self.subTest(entry=entry, game=game):
+                with self.assertRaises(ValueError) as caught:
+                    commands_from_dict(entry, game)
+                self.assertIn(message, str(caught.exception))
+
+    def test_loader_passes_game(self):
+        folder = self.tmp / "macros" / "tower"
+        folder.mkdir(parents=True)
+        (folder / "go.json").write_text(json.dumps([self.entry()]), encoding="utf-8")
+        macro = Macro()
+        macro.load_commands("tower", None, "go")
+        self.assertEqual(macro.commands[0].info.condition.game, "tower")
+
+    def test_loader_reports_unknown_button(self):
+        folder = self.tmp / "macros" / "tower"
+        folder.mkdir(parents=True)
+        (folder / "go.json").write_text(json.dumps([self.entry(button="shop")]), encoding="utf-8")
+        with self.assertRaises(ValueError) as caught:
+            Macro().load_commands("tower", None, "go")
+        self.assertIn("go, command 0", str(caught.exception))
+        self.assertIn("no button called 'shop'", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

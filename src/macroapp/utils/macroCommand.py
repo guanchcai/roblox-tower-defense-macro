@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from enum import Enum
 from utils.gameController import is_valid_key
-from utils.waitCondition import Condition, condition_from_name
+from utils.gameProfile import GameProfile
+from utils.waitCondition import Condition, FindText, condition_from_name, shared_reader
 
 class InputType(Enum):
     KEY = 0
@@ -19,14 +20,17 @@ class CommandType(Enum):
 
 class CommandInfo:
     pass
-        
+
+
 @dataclass(frozen=True)
 class ActionCommand(CommandInfo):
     input_type: InputType
     press_type: PressType
     x: int
-    y: int 
+    y: int
     key: str
+    # click_text's mouse commands: click the middle of target.found instead of x, y
+    target: FindText | None = None
 
 @dataclass(frozen=True)
 class WaitCommand(CommandInfo):
@@ -97,15 +101,23 @@ class Command:
 
 
 DEFAULT_HOLD_MS = 50  # long enough for a game that checks input once per frame
+DEFAULT_FIND_MS = 3000  # how long click_text looks for its text before giving up
 
 
-def commands_from_dict(entry):
+def commands_from_dict(entry, game=None):
     """Builds the Commands for one JSON object in a macro file.
 
-    Besides everything Command.from_dict accepts, two shortcuts expand into
+    Besides everything Command.from_dict accepts, three shortcuts expand into
     down -> wait `hold` ms -> up ("hold" is optional, default DEFAULT_HOLD_MS):
-        {"type": "click", "x": 100, "y": 200, "hold": 50}
-        {"type": "tap",   "key": "e",         "hold": 50}
+        {"type": "click",      "x": 100, "y": 200, "hold": 50}
+        {"type": "tap",        "key": "e",         "hold": 50}
+        {"type": "click_text", "screen": "lobby", "button": "play",
+                               "hold": 50, "wait_duration": 3000}
+
+    click_text first waits until the button is on screen ("wait_duration" is
+    optional, default DEFAULT_FIND_MS), then clicks the middle of where it was
+    found. The button must be in memory/<game>.json, so `game` is needed for
+    it (Macro.load_commands passes it).
 
     Raises ValueError if the entry is invalid.
     """
@@ -121,12 +133,49 @@ def commands_from_dict(entry):
             fields = {k: entry[k] for k in ("key",) if k in entry}
             down = {"type": "key", "press": "down", **fields}
             up = {"type": "key", "press": "up", **fields}
+        case "click_text":
+            return _click_text(entry, game)
         case _:
             return [Command.from_dict(entry)]
 
     # Build the expanded commands through from_dict, so they get the same checks
     hold = {"type": "wait", "duration": entry.get("hold", DEFAULT_HOLD_MS)}
     return [Command.from_dict(part) for part in (down, hold, up)]
+
+
+def _click_text(entry, game):
+    """wait_until the button is found -> mouse down -> wait `hold` ms -> mouse up.
+
+    Where to click isn't known until the macro plays and finds the button, so
+    the mouse commands can't be built from an x and y like "click". Instead all
+    of them share one FindText: the wait_until checks it, and the mouse
+    commands point at it (target) to click the middle of what it found.
+    """
+    if not game:
+        raise ValueError('"click_text" needs to know the game (load it with Macro.load_commands)')
+    screen, button = entry.get("screen"), entry.get("button")
+    if not isinstance(screen, str) or not screen or not isinstance(button, str) or not button:
+        raise ValueError('"click_text" needs a "screen" and a "button"')
+    try:
+        GameProfile.load(game).text_of(screen, button)  # catch typos now, not mid-game
+    except KeyError as error:
+        raise ValueError(error.args[0]) from None
+    try:
+        max_duration = int(entry.get("wait_duration", DEFAULT_FIND_MS))
+    except (TypeError, ValueError):
+        raise ValueError(f"wait_duration should be a number of ms, "
+                         f"not {entry.get('wait_duration')!r}") from None
+
+    shared_reader()  # start the OCR now: it takes a few seconds
+    find = FindText(game, screen, button)
+    wait_till = Command(CommandType.WAIT_UNTIL, WaitUntil(max_duration, find))
+    down = Command(CommandType.ACTION,
+                   ActionCommand(InputType.MOUSE, PressType.DOWN, 0, 0, "", find))
+    up = Command(CommandType.ACTION,
+                 ActionCommand(InputType.MOUSE, PressType.UP, 0, 0, "", find))
+    # through from_dict, so "hold" gets the same checks as click's and tap's
+    hold = Command.from_dict({"type": "wait", "duration": entry.get("hold", DEFAULT_HOLD_MS)})
+    return [wait_till, down, hold, up]
 
 
 def _press_type(entry):

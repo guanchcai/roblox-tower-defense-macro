@@ -1,0 +1,72 @@
+"""Tests for focus_roblox, with pygetwindow and Windows faked.
+
+Run with:
+    python tests/robloxWindowTests.py
+
+No real window is touched: the windows found and every Windows call are mocks.
+"""
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "macroapp"))
+
+if sys.platform == "win32":
+    import utils.robloxWindow as robloxWindow  # noqa: E402
+    from utils.robloxWindow import KEYEVENTF_KEYUP, SW_RESTORE, VK_MENU, focus_roblox  # noqa: E402
+
+
+@unittest.skipUnless(sys.platform == "win32", "the window finder is Windows only")
+class TestFocusRoblox(unittest.TestCase):
+    def focus(self, windows, minimised=False, comes_to_front=True):
+        """focus_roblox with these windows on screen; returns (result, user32 mock)."""
+        user32 = mock.Mock()
+        user32.IsIconic.return_value = minimised
+        user32.GetForegroundWindow.side_effect = \
+            lambda: user32.SetForegroundWindow.call_args[0][0] if comes_to_front else 999
+        with mock.patch.object(robloxWindow.pygetwindow, "getWindowsWithTitle",
+                               return_value=windows), \
+                mock.patch.object(robloxWindow.ctypes, "windll", SimpleNamespace(user32=user32)):
+            return focus_roblox(), user32
+
+    def test_brings_roblox_forward(self):
+        result, user32 = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)])
+        self.assertTrue(result)
+        user32.SetForegroundWindow.assert_called_once_with(42)
+        user32.ShowWindow.assert_not_called()
+
+    def test_taps_alt_before_asking(self):
+        _, user32 = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)])
+        calls = [c for c in user32.mock_calls
+                 if c[0] in ("keybd_event", "SetForegroundWindow")]
+        self.assertEqual(calls, [
+            mock.call.keybd_event(VK_MENU, 0, 0, 0),
+            mock.call.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0),
+            mock.call.SetForegroundWindow(42),
+        ])
+
+    def test_unminimises_first(self):
+        _, user32 = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)], minimised=True)
+        user32.ShowWindow.assert_called_once_with(42, SW_RESTORE)
+
+    def test_only_the_window_titled_exactly_roblox(self):
+        windows = [SimpleNamespace(title="Roblox Studio", _hWnd=1),
+                   SimpleNamespace(title="Roblox", _hWnd=2)]
+        _, user32 = self.focus(windows)
+        user32.SetForegroundWindow.assert_called_once_with(2)
+
+    def test_not_open(self):
+        result, user32 = self.focus([SimpleNamespace(title="Roblox Studio", _hWnd=1)])
+        self.assertFalse(result)
+        user32.SetForegroundWindow.assert_not_called()
+        user32.keybd_event.assert_not_called()
+
+    def test_windows_refuses(self):
+        result, _ = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)], comes_to_front=False)
+        self.assertFalse(result)
+
+
+if __name__ == "__main__":
+    unittest.main()

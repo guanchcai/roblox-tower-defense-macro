@@ -40,9 +40,9 @@ class ProfileTest(unittest.TestCase):
 
     def profile(self):
         p = GameProfile("tower")
-        p.add_button("play", "Play")
-        p.add_button("dungeons", "Dungeons")
-        p.add_button("start", "Start")
+        p.add_button("lobby", "play", "Play")
+        p.add_button("lobby", "dungeons", "Dungeons")
+        p.add_button("in_game", "play", "Play")
         return p
 
     def write(self, data, game="tower"):
@@ -52,66 +52,85 @@ class ProfileTest(unittest.TestCase):
 
 class TestButtons(ProfileTest):
     def test_unseen_button_has_no_position(self):
-        self.assertIsNone(self.profile().get_button("play", window()))
+        self.assertIsNone(self.profile().get_button("lobby", "play", window()))
 
     def test_unknown_button(self):
         p = self.profile()
         with self.assertRaises(KeyError):
-            p.get_button("shop", window())
+            p.get_button("lobby", "shop", window())
         with self.assertRaises(KeyError):
-            p.update_button("shop", box(0, 0), window())
+            p.update_button("lobby", "shop", box(0, 0), window())
 
-    def test_button_needs_name_and_text(self):
+    def test_unknown_screen(self):
+        p = self.profile()
+        with self.assertRaises(KeyError):
+            p.text_of("shop_menu", "play")
+        with self.assertRaises(KeyError):
+            p.get_button("shop_menu", "play", window())
+
+    def test_button_on_other_screen_is_unknown(self):
+        with self.assertRaises(KeyError):
+            self.profile().text_of("in_game", "dungeons")
+
+    def test_button_needs_screen_name_and_text(self):
         p = GameProfile("tower")
-        with self.assertRaises(ValueError):
-            p.add_button("play", "")
-        with self.assertRaises(ValueError):
-            p.add_button("", "Play")
+        for args in (("", "play", "Play"), ("lobby", "", "Play"), ("lobby", "play", "")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                p.add_button(*args)
 
     def test_position_round_trip_in_screen_coordinates(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window(x=100, y=50))
-        found = p.get_button("play", window(x=100, y=50))
+        p.update_button("lobby", "play", box(900, 700), window(x=100, y=50))
+        found = p.get_button("lobby", "play", window(x=100, y=50))
         self.assertEqual(found, Area("play", 900, 700, 120, 40, AreaType.READABLE_BUTTON, "Play"))
 
     def test_position_stored_relative_to_window(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window(x=100, y=50))
-        self.assertEqual(p.positions["1920x1080"]["play"], {"x": 800, "y": 650, "w": 120, "h": 40})
+        p.update_button("lobby", "play", box(900, 700), window(x=100, y=50))
+        self.assertEqual(p.positions["1920x1080"]["lobby"]["play"],
+                         {"x": 800, "y": 650, "w": 120, "h": 40})
 
     def test_position_follows_window_when_it_moves(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window(x=100, y=50))
-        found = p.get_button("play", window(x=5040, y=40))
+        p.update_button("lobby", "play", box(900, 700), window(x=100, y=50))
+        found = p.get_button("lobby", "play", window(x=5040, y=40))
         self.assertEqual((found.x, found.y), (5040 + 800, 40 + 650))
 
     def test_positions_kept_per_window_size(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window(w=1920, h=1080))
-        self.assertIsNone(p.get_button("play", window(w=1280, h=720)))
-        p.update_button("play", box(500, 400), window(w=1280, h=720))
-        self.assertEqual(p.get_button("play", window(w=1920, h=1080)).x, 900)
-        self.assertEqual(p.get_button("play", window(w=1280, h=720)).x, 500)
+        p.update_button("lobby", "play", box(900, 700), window(w=1920, h=1080))
+        self.assertIsNone(p.get_button("lobby", "play", window(w=1280, h=720)))
+        p.update_button("lobby", "play", box(500, 400), window(w=1280, h=720))
+        self.assertEqual(p.get_button("lobby", "play", window(w=1920, h=1080)).x, 900)
+        self.assertEqual(p.get_button("lobby", "play", window(w=1280, h=720)).x, 500)
+
+    def test_positions_kept_per_screen(self):
+        p = self.profile()
+        p.update_button("lobby", "play", box(900, 700), window())
+        self.assertIsNone(p.get_button("in_game", "play", window()))
+        p.update_button("in_game", "play", box(150, 1000), window())
+        self.assertEqual(p.get_button("lobby", "play", window()).x, 900)
+        self.assertEqual(p.get_button("in_game", "play", window()).x, 150)
 
     def test_update_replaces_old_position(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window())
-        p.update_button("play", box(300, 200), window())
-        self.assertEqual(p.get_button("play", window()).x, 300)
+        p.update_button("lobby", "play", box(900, 700), window())
+        p.update_button("lobby", "play", box(300, 200), window())
+        self.assertEqual(p.get_button("lobby", "play", window()).x, 300)
 
     def test_changing_text_keeps_position(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window())
-        p.add_button("play", "Play!")
-        self.assertEqual(p.get_button("play", window()).content, "Play!")
+        p.update_button("lobby", "play", box(900, 700), window())
+        p.add_button("lobby", "play", "Play!")
+        self.assertEqual(p.get_button("lobby", "play", window()).content, "Play!")
 
     def test_same_text_different_names(self):
         p = self.profile()
-        p.add_button("play_lobby", "Play")
-        p.update_button("play", box(900, 700), window())
-        p.update_button("play_lobby", box(100, 100), window())
-        self.assertEqual(p.get_button("play", window()).x, 900)
-        self.assertEqual(p.get_button("play_lobby", window()).x, 100)
+        p.add_button("lobby", "play_again", "Play")
+        p.update_button("lobby", "play", box(900, 700), window())
+        p.update_button("lobby", "play_again", box(100, 100), window())
+        self.assertEqual(p.get_button("lobby", "play", window()).x, 900)
+        self.assertEqual(p.get_button("lobby", "play_again", window()).x, 100)
 
 
 class TestSaveLoad(ProfileTest):
@@ -121,13 +140,16 @@ class TestSaveLoad(ProfileTest):
 
     def test_save_then_load(self):
         p = self.profile()
-        p.update_button("play", box(900, 700), window())
+        p.update_button("lobby", "play", box(900, 700), window())
+        p.update_button("in_game", "play", box(150, 1000), window())
         p.save()
 
         loaded = GameProfile.load("tower")
         self.assertEqual(loaded.buttons, p.buttons)
         self.assertEqual(loaded.positions, p.positions)
-        self.assertEqual(loaded.get_button("play", window()), p.get_button("play", window()))
+        for screen in ("lobby", "in_game"):
+            self.assertEqual(loaded.get_button(screen, "play", window()),
+                             p.get_button(screen, "play", window()))
 
     def test_save_creates_folder_and_leaves_no_temp_file(self):
         self.profile().save()
@@ -136,23 +158,28 @@ class TestSaveLoad(ProfileTest):
     def test_save_overwrites(self):
         p = self.profile()
         p.save()
-        p.add_button("next", "Next")
+        p.add_button("game_end", "next", "Next")
         p.save()
-        self.assertIn("next", GameProfile.load("tower").buttons)
+        self.assertEqual(GameProfile.load("tower").text_of("game_end", "next"), "Next")
 
     def test_hand_written_file_without_positions(self):
-        self.write({"buttons": {"play": "Play"}})
+        self.write({"buttons": {"lobby": {"play": "Play"}}})
         p = GameProfile.load("tower")
-        self.assertEqual(p.text_of("play"), "Play")
-        self.assertIsNone(p.get_button("play", window()))
+        self.assertEqual(p.text_of("lobby", "play"), "Play")
+        self.assertIsNone(p.get_button("lobby", "play", window()))
 
     def test_bad_files_name_the_file(self):
+        good_box = {"x": 1, "y": 1, "w": 1, "h": 1}
         bad = [
             "not json",
             [1, 2, 3],
-            {"buttons": {"play": ""}},
-            {"buttons": {}, "positions": {"1920x1080": {"play": {"x": 1, "y": 1, "w": 1, "h": 1}}}},
-            {"buttons": {"play": "Play"}, "positions": {"1920x1080": {"play": {"x": 1}}}},
+            {"buttons": {"lobby": {"play": ""}}},
+            {"buttons": {"play": "Play"}},  # no screen level
+            {"buttons": {}, "positions": {"1920x1080": {"lobby": {"play": good_box}}}},
+            {"buttons": {"lobby": {"play": "Play"}},
+             "positions": {"1920x1080": {"in_game": {"play": good_box}}}},
+            {"buttons": {"lobby": {"play": "Play"}},
+             "positions": {"1920x1080": {"lobby": {"play": {"x": 1}}}}},
         ]
         for data in bad:
             with self.subTest(data=data):

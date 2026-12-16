@@ -35,17 +35,24 @@ def text_box(text, x, y, w=100, h=40):
 
 
 class FakeReader:
-    """What's on screen is `self.screen`, a list of text boxes. read() returns
+    """What's on screen is `self.screen`, a list of text boxes. Reads return
     the boxes fully inside the region, like OCR on a screenshot of it."""
 
     def __init__(self):
         self.screen = []
-        self.reads = []  # (x, y, w, h) of each read
+        self.reads = []         # (x, y, w, h) of each read
+        self.boxes_read = 0     # boxes handed out by read_biggest_first
 
     def read(self, x, y, w, h, **kwargs):
         self.reads.append((x, y, w, h))
         return [b for b in self.screen
                 if b.x >= x and b.y >= y and b.x + b.w <= x + w and b.y + b.h <= y + h]
+
+    def read_biggest_first(self, x, y, w, h, **kwargs):
+        inside = self.read(x, y, w, h)
+        for box in sorted(inside, key=lambda b: b.h, reverse=True):
+            self.boxes_read += 1
+            yield box
 
 
 class FindTextTest(unittest.TestCase):
@@ -153,15 +160,89 @@ class TestFindText(FindTextTest):
         self.assertEqual(self.reader.reads, [self.whole_window()])  # lobby's place not used
         self.assertEqual(self.stored("lobby"), {"x": 800, "y": 600, "w": 100, "h": 40})
 
-    def test_whole_text_only(self):
-        self.reader.screen = [text_box("Replay", 1200, 300), text_box("Play now", 1400, 300)]
+    def test_whole_words_only(self):
+        self.reader.screen = [text_box("Replay", 1200, 300), text_box("Players: 3", 1400, 300)]
         self.assertFalse(FindText("tower", "lobby", "play").is_met())
+
+    def test_other_words_around_it_allowed(self):
+        self.reader.screen = [text_box("Play now", 1400, 300, w=160)]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual((find.found.x, find.found.w), (1400, 80))  # just "Play", not "now"
 
     def test_case_and_spacing_ignored(self):
         self.profile.add_button("lobby", "next", "Next  Layer")
         self.profile.save()
         self.reader.screen = [text_box(" NEXT layer", 1200, 300)]
         self.assertTrue(FindText("tower", "lobby", "next").is_met())
+
+    def test_missing_or_extra_space_still_matches(self):
+        self.profile.add_button("lobby", "summer_event", "Summer Event")
+        self.profile.save()
+        for read in ("SummerEvent", "Summer  Event", "SUMMER EVENT"):
+            with self.subTest(read=read):
+                self.reader.screen = [text_box(read, 1200, 300)]
+                self.assertTrue(FindText("tower", "lobby", "summer_event").is_met())
+
+    def test_words_read_apart_are_joined(self):
+        self.profile.add_button("lobby", "summer_event", "Summer Event")
+        self.profile.save()
+        summer, event = text_box("Summer", 1200, 300, w=120), text_box("Event", 1335, 302, w=100)
+        self.reader.screen = [event, summer]
+        find = FindText("tower", "lobby", "summer_event")
+        self.assertTrue(find.is_met())
+        self.assertEqual((find.found.x, find.found.y), (1200, 300))
+        self.assertEqual((find.found.w, find.found.h), (235, 42))  # around both words
+        self.assertEqual(find.found.content, "Summer Event")
+
+    def test_words_not_joined_across_lines_or_gaps_or_backwards(self):
+        self.profile.add_button("lobby", "summer_event", "Summer Event")
+        self.profile.save()
+        layouts = {
+            "different lines": [text_box("Summer", 1200, 300), text_box("Event", 1200, 360)],
+            "next line, to the right": [text_box("Summer", 1200, 300), text_box("Event", 1310, 360)],
+            "far apart": [text_box("Summer", 1200, 300), text_box("Event", 1500, 300)],
+            "wrong order": [text_box("Event", 1200, 300), text_box("Summer", 1310, 300)],
+        }
+        for name, screen in layouts.items():
+            with self.subTest(name):
+                self.reader.screen = screen
+                self.assertFalse(FindText("tower", "lobby", "summer_event").is_met())
+
+    def test_whole_window_stops_reading_at_first_match(self):
+        self.reader.screen = [text_box(f"small text {i}", 1050, 150 + 20 * i, h=15)
+                              for i in range(30)]
+        self.reader.screen.append(text_box("Play", 1800, 700, h=60))  # biggest text
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(self.reader.boxes_read, 1)
+        self.assertEqual(find.last_read, ["Play"])
+
+    def test_saved_spot_reads_everything_there(self):
+        play = text_box("Play", 1800, 700)
+        self.store("lobby", "play", play)
+        self.reader.screen = [play, text_box("x", 1780, 680, w=10, h=10)]
+        self.assertTrue(FindText("tower", "lobby", "play").is_met())
+        self.assertEqual(self.reader.boxes_read, 2)
+
+    def test_stats_first_time_whole_window(self):
+        self.reader.screen = [text_box("Shop", 1100, 200)]
+        find = FindText("tower", "lobby", "play")
+        find.is_met()
+        self.assertEqual((find.reads, find.searched, find.last_read), (1, "whole window", ["Shop"]))
+        self.assertIsNone(find.seconds_to_find)
+        self.reader.screen.append(text_box("Play", 1800, 700))
+        find.is_met()
+        self.assertEqual(find.reads, 2)
+        self.assertIsNotNone(find.seconds_to_find)
+
+    def test_stats_saved_spot(self):
+        play = text_box("Play", 1800, 700)
+        self.store("lobby", "play", play)
+        self.reader.screen = [play]
+        find = FindText("tower", "lobby", "play")
+        find.is_met()
+        self.assertEqual((find.reads, find.searched, find.last_read), (1, "saved spot", ["Play"]))
 
     def test_two_matches_picks_closest_to_stored(self):
         self.store("lobby", "play", text_box("Play", 1800, 700))

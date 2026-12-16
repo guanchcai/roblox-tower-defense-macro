@@ -1,8 +1,10 @@
 import threading
+import time
 
 from utils.area import Area
 from utils.areaTypes import AreaType
 from utils.gameProfile import GameProfile
+from utils.textMatch import find_phrase
 
 SEARCH_PADDING = 40  # px searched around a stored position, in case the button moved a bit
 
@@ -41,11 +43,6 @@ def shared_reader():
         return _reader
 
 
-def _same_text(read, wanted):
-    """Whole-text match, ignoring case and spacing"""
-    return " ".join(read.split()).casefold() == " ".join(wanted.split()).casefold()
-
-
 def _padded(area, window):
     """`area` with SEARCH_PADDING around it, cut to fit inside `window`."""
     left = max(area.x - SEARCH_PADDING, window.x)
@@ -79,6 +76,12 @@ class FindText(Condition):
         self.screen = screen
         self.button = button
         self.found = None
+        # How it went, to see what saving positions saves (the test UI shows these)
+        self.reads = 0               # screen reads so far
+        self.searched = None         # "saved spot" or "whole window", in the last check
+        self.last_read = []          # every text the last read saw
+        self.seconds_to_find = None  # from its first check to finding it
+        self._first_check = None
 
     def __str__(self):
         return f"button {self.button!r} on screen {self.screen!r}"
@@ -105,6 +108,8 @@ class FindText(Condition):
 
     def is_met(self):
         self.found = None
+        if self._first_check is None:
+            self._first_check = time.monotonic()
         # Windows only, and sets DPI awareness when imported: only import it here
         from utils.robloxWindow import get_roblox_area
         window = get_roblox_area()
@@ -116,8 +121,10 @@ class FindText(Condition):
         stored = profile.get_button(self.screen, self.button, window)
 
         if stored is None:
+            self.searched = "whole window"
             found = self._look(text, window, None)
         else:
+            self.searched = "saved spot"
             region = _padded(stored, window)
             found = self._look(text, region, stored) if region is not None else None
         if found is None:
@@ -128,18 +135,33 @@ class FindText(Condition):
             profile.update_button(self.screen, self.button, found, window)
             profile.save()
         self.found = found
+        self.seconds_to_find = time.monotonic() - self._first_check
+        self._first_check = None  # so playing it again times from scratch
         return True
 
     def _look(self, text, region, stored):
-        """The box in `region` reading exactly `text`, or None.
+        """Where `region` reads `text` (see textMatch.find_phrase), or None.
 
-        If more than one does, the one closest to where the button was last
-        found; with nowhere stored yet, the first one read.
+        With nowhere stored yet (a whole-window search) it stops reading at
+        the first match: boxes come biggest text first, and a button's text is
+        usually among the biggest, so most of the window is never read. With a
+        stored place the region is small, so it reads it all and picks the
+        match closest to where the button was last found.
         """
         reader = shared_reader()
+        boxes = []
         with _read_lock:
-            boxes = reader.read(region.x, region.y, region.w, region.h)
-        matches = [box for box in boxes if _same_text(box.content, text)]
+            reading = reader.read_biggest_first(region.x, region.y, region.w, region.h)
+            try:
+                for box in reading:
+                    boxes.append(box)
+                    if stored is None and find_phrase(boxes, text):
+                        break
+            finally:
+                reading.close()
+        self.reads += 1
+        self.last_read = [box.content for box in boxes]
+        matches = find_phrase(boxes, text)
         if not matches:
             return None
         if stored is None:

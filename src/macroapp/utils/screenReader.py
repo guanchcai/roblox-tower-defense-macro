@@ -30,6 +30,11 @@ class ScreenReader:
 
     def find(self, text, x, y, w, h, **kwargs):
         """Return the first box whose text contains `text` (case-insensitive), or None."""
+        # TODO: two buttons with the same text on screen at once (e.g. two "Play"s,
+        # rare) can't be told apart: this returns whichever is read first. Fix later
+        # by giving buttons unique names separate from their text, picking the match
+        # closest to the button's stored position, and reporting rather than guessing
+        # when there's no stored position yet.
         for found in self.read(x, y, w, h, **kwargs):
             if text.lower() in found.content.lower():
                 return found

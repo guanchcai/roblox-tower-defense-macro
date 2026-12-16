@@ -162,8 +162,12 @@ class TestUI:
             self.actions.get()()
 
         if self.task is not None and self.task.state == TaskState.DONE:
-            self.task = None  # finished by itself (stop() clears it straight away)
-            self.set_info("Finished playing")
+            # finished by itself (stop() clears it straight away)
+            if self.task.error:
+                self.set_info(f"Stopped: {self.task.error}")
+            else:
+                self.set_info("Finished playing")
+            self.task = None
 
         if self.mode == "countdown":
             self.show(f"Recording in {self.countdown_left + 1}", COUNTDOWN_COLOUR)

@@ -11,8 +11,16 @@ class Condition:
     def __init__(self):
         pass
 
+    @classmethod
+    def from_entry(cls, entry, game):
+        return cls()
+
     def is_met(self):
         return True
+
+    def __str__(self):
+        """What's being waited for, for messages like "gave up waiting for ..."."""
+        return type(self).__name__
 
 _reader = None
 _reader_lock = threading.Lock()  # guards creating the reader
@@ -62,8 +70,7 @@ class FindText(Condition):
       - if it never was: the whole window, storing where it was found so
         later checks only look there.
 
-    Not in CONDITIONS: it needs a game, screen and button, so it's only made
-    by click_text.
+    Registered as "button_visible", and also made by click_text.
     """
 
     def __init__(self, game, screen, button):
@@ -72,6 +79,29 @@ class FindText(Condition):
         self.screen = screen
         self.button = button
         self.found = None
+
+    def __str__(self):
+        return f"button {self.button!r} on screen {self.screen!r}"
+
+    @classmethod
+    def from_entry(cls, entry, game):
+        """From an entry with a "screen" and a "button" in memory/<game>.json.
+
+        Checks the button exists now, so a typo shows when the macro loads
+        rather than mid-game, and starts the OCR, which takes a few seconds.
+        """
+        kind = entry.get("condition", entry.get("type"))
+        if not game:
+            raise ValueError(f"{kind!r} needs to know the game (load it with Macro.load_commands)")
+        screen, button = entry.get("screen"), entry.get("button")
+        if not isinstance(screen, str) or not screen or not isinstance(button, str) or not button:
+            raise ValueError(f'{kind!r} needs a "screen" and a "button"')
+        try:
+            GameProfile.load(game).text_of(screen, button)
+        except KeyError as error:
+            raise ValueError(error.args[0]) from None
+        shared_reader()
+        return cls(game, screen, button)
 
     def is_met(self):
         self.found = None
@@ -124,14 +154,19 @@ class FindText(Condition):
 
 
 # Names a wait_until command in a macro file can use as its "condition".
-# Register new Condition classes here.
+# Register new Condition classes here; each builds itself with from_entry.
 CONDITIONS = {
-    "always": Condition,
+    "always": Condition,           # met straight away
+    "button_visible": FindText,    # needs "screen" and "button"
 }
 
 
-def condition_from_name(name):
-    """Creates the Condition registered as `name`. Raises ValueError if unknown."""
+def condition_from_entry(entry, game=None):
+    """Creates the Condition a wait_until entry names in "condition".
+
+    Raises ValueError if it's unknown or its settings are wrong.
+    """
+    name = entry["condition"]
     if name not in CONDITIONS:
         raise ValueError(f"unknown condition {name!r}, expected one of {list(CONDITIONS)}")
-    return CONDITIONS[name]()
+    return CONDITIONS[name].from_entry(entry, game)

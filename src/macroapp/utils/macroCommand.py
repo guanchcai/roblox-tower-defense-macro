@@ -1,8 +1,7 @@
 from dataclasses import dataclass
 from enum import Enum
 from utils.gameController import is_valid_key
-from utils.gameProfile import GameProfile
-from utils.waitCondition import Condition, FindText, condition_from_name, shared_reader
+from utils.waitCondition import Condition, FindText, condition_from_entry
 
 class InputType(Enum):
     KEY = 0
@@ -40,6 +39,8 @@ class WaitCommand(CommandInfo):
 class WaitUntil(CommandInfo):
     max_duration: int
     condition: Condition
+    # If the condition isn't met in time (or its check fails), stop the macro
+    stop_if_unmet: bool = False
 
 @dataclass(frozen=True)
 class Command:
@@ -47,7 +48,7 @@ class Command:
     info: CommandInfo
 
     @classmethod
-    def from_dict(cls, entry):
+    def from_dict(cls, entry, game=None):
         """Builds a Command from one JSON object in a macro file.
 
         Formats ("comment" is allowed on any of them and ignored):
@@ -55,7 +56,12 @@ class Command:
             {"type": "mouse",      "press": "down" | "up", "x": 100, "y": 200}
             {"type": "wait",       "duration": <ms>}
             {"type": "wait_until", "max_duration": <ms>, "condition": "always"}
+            {"type": "wait_until", "max_duration": <ms>, "condition": "button_visible",
+                                   "screen": "game_end", "button": "victory"}
             {"type": "run",        "macro": "lobby_to_dungeon"}
+
+        The conditions are listed in waitCondition.CONDITIONS. Some need `game`
+        (button_visible looks its button up in memory/<game>.json).
 
         "run" plays another macro file (path relative to the game's folder) in
         its place. It's expanded by Macro.load_commands when the file loads, so
@@ -84,7 +90,7 @@ class Command:
 
                 case "wait_until":
                     info = WaitUntil(int(entry["max_duration"]),
-                                     condition_from_name(entry["condition"]))
+                                     condition_from_entry(entry, game))
                     return cls(CommandType.WAIT_UNTIL, info)
 
                 case "run":
@@ -101,7 +107,10 @@ class Command:
 
 
 DEFAULT_HOLD_MS = 50  # long enough for a game that checks input once per frame
-DEFAULT_FIND_MS = 3000  # how long click_text looks for its text before giving up
+# How long click_text looks for its button before stopping the macro. Long
+# enough for a few reads of the whole window (2-3 s each) and for a screen
+# to finish loading after the last click.
+DEFAULT_FIND_MS = 10000
 
 
 def commands_from_dict(entry, game=None):
@@ -112,11 +121,11 @@ def commands_from_dict(entry, game=None):
         {"type": "click",      "x": 100, "y": 200, "hold": 50}
         {"type": "tap",        "key": "e",         "hold": 50}
         {"type": "click_text", "screen": "lobby", "button": "play",
-                               "hold": 50, "wait_duration": 3000}
+                               "hold": 50, "wait_duration": 10000}
 
     click_text first waits until the button is on screen ("wait_duration" is
     optional, default DEFAULT_FIND_MS), then clicks the middle of where it was
-    found. The button must be in memory/<game>.json, so `game` is needed for
+    found. If it isn't found in time, the macro stops and says why. The button must be in memory/<game>.json, so `game` is needed for
     it (Macro.load_commands passes it).
 
     Raises ValueError if the entry is invalid.
@@ -136,7 +145,7 @@ def commands_from_dict(entry, game=None):
         case "click_text":
             return _click_text(entry, game)
         case _:
-            return [Command.from_dict(entry)]
+            return [Command.from_dict(entry, game)]
 
     # Build the expanded commands through from_dict, so they get the same checks
     hold = {"type": "wait", "duration": entry.get("hold", DEFAULT_HOLD_MS)}
@@ -151,24 +160,14 @@ def _click_text(entry, game):
     of them share one FindText: the wait_until checks it, and the mouse
     commands point at it (target) to click the middle of what it found.
     """
-    if not game:
-        raise ValueError('"click_text" needs to know the game (load it with Macro.load_commands)')
-    screen, button = entry.get("screen"), entry.get("button")
-    if not isinstance(screen, str) or not screen or not isinstance(button, str) or not button:
-        raise ValueError('"click_text" needs a "screen" and a "button"')
-    try:
-        GameProfile.load(game).text_of(screen, button)  # catch typos now, not mid-game
-    except KeyError as error:
-        raise ValueError(error.args[0]) from None
+    find = FindText.from_entry(entry, game)  # checks screen and button, starts the OCR
     try:
         max_duration = int(entry.get("wait_duration", DEFAULT_FIND_MS))
     except (TypeError, ValueError):
         raise ValueError(f"wait_duration should be a number of ms, "
                          f"not {entry.get('wait_duration')!r}") from None
 
-    shared_reader()  # start the OCR now: it takes a few seconds
-    find = FindText(game, screen, button)
-    wait_till = Command(CommandType.WAIT_UNTIL, WaitUntil(max_duration, find))
+    wait_till = Command(CommandType.WAIT_UNTIL, WaitUntil(max_duration, find, stop_if_unmet=True))
     down = Command(CommandType.ACTION,
                    ActionCommand(InputType.MOUSE, PressType.DOWN, 0, 0, "", find))
     up = Command(CommandType.ACTION,

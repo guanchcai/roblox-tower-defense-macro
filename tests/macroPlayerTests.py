@@ -22,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "macroap
 from core.macroPlayer import MacroPlayer, TaskState  # noqa: E402
 from utils.gameController import Controller  # noqa: E402
 from utils.macroCommand import *  # noqa: E402,F403
+from utils.area import Area  # noqa: E402
+from utils.areaTypes import AreaType  # noqa: E402
 from utils.waitCondition import Condition  # noqa: E402
 
 TOLERANCE = 0.15  # seconds
@@ -104,6 +106,35 @@ class Raises(Condition):
         raise ValueError("screen read failed")
 
 
+class FoundAfter(Condition):
+    """Like FindText: `found` becomes `area` (and the check true) `seconds`
+    after its first check. With area None it's never found. Each check
+    takes `check_seconds`, like a screen read."""
+
+    def __init__(self, area, seconds=0.0, check_seconds=0.0):
+        self.area = area
+        self.seconds = seconds
+        self.check_seconds = check_seconds
+        self.first = None
+        self.found = None
+
+    def is_met(self):
+        if self.first is None:
+            self.first = time.monotonic()
+        time.sleep(self.check_seconds)
+        if self.area is None or time.monotonic() - self.first < self.seconds:
+            return False
+        self.found = self.area
+        return True
+
+    def __str__(self):
+        return "the Play button"
+
+
+def box(x, y, w=100, h=40):
+    return Area("Play", x, y, w, h, AreaType.READABLE, "Play")
+
+
 # ---------------------------------------------------------------- command helpers
 
 def click(x, y=0):
@@ -112,6 +143,11 @@ def click(x, y=0):
 
 def release(x, y=0):
     return Command(CommandType.ACTION, ActionCommand(InputType.MOUSE, PressType.UP, x, y, ""))
+
+
+def click_target(target, press=PressType.DOWN):
+    """A mouse command like click_text makes: clicks wherever `target` found."""
+    return Command(CommandType.ACTION, ActionCommand(InputType.MOUSE, press, 0, 0, "", target))
 
 
 def key_down(key):
@@ -126,8 +162,8 @@ def wait(ms):
     return Command(CommandType.WAIT, WaitCommand(ms))
 
 
-def wait_until(ms, condition):
-    return Command(CommandType.WAIT_UNTIL, WaitUntil(ms, condition))
+def wait_until(ms, condition, stop_if_unmet=False):
+    return Command(CommandType.WAIT_UNTIL, WaitUntil(ms, condition, stop_if_unmet))
 
 
 # ---------------------------------------------------------------- base
@@ -228,6 +264,7 @@ class TestWaitUntil(PlayerTest):
         self.wait_for(task)
         self.assert_clicks([(0.4, 1)])
         self.assertIs(task.result, False)
+        self.assertIsNone(task.error)  # an ordinary wait_until just carries on
 
     def test_condition_error_does_not_crash(self):
         task = self.player.play([wait_until(400, Raises()), click(1)])
@@ -256,6 +293,108 @@ class TestWaitUntil(PlayerTest):
         task = self.player.play([wait_until(1000, TrueAfter(0)), wait_until(200, Never())])
         self.wait_for(task)
         self.assertIs(task.result, False)
+
+
+class TestClickTarget(PlayerTest):
+    def moves(self):
+        return [args for _, name, args in self.ct.events if name == "move_mouse"]
+
+    def test_clicks_middle_of_what_was_found(self):
+        find = FoundAfter(box(300, 200))  # middle is (350, 220)
+        task = self.player.play([wait_until(1000, find), click_target(find),
+                                 wait(50), click_target(find, PressType.UP)])
+        self.wait_for(task)
+        self.assertEqual(self.ct.names(), ["move_mouse", "mouse_down", "move_mouse", "mouse_up"])
+        self.assertEqual(self.moves(), [(350, 220), (350, 220)])
+
+    def test_clicks_once_found(self):
+        find = FoundAfter(box(300, 200), seconds=0.4)
+        task = self.player.play([wait_until(2000, find), click_target(find)])
+        self.wait_for(task)
+        self.assert_clicks([(0.4, 350)])
+
+    def test_x_and_y_ignored_when_there_is_a_target(self):
+        find = FoundAfter(box(300, 200))
+        cmd = Command(CommandType.ACTION,
+                      ActionCommand(InputType.MOUSE, PressType.DOWN, 5, 5, "", find))
+        task = self.player.play([wait_until(1000, find), cmd])
+        self.wait_for(task)
+        self.assertEqual(self.moves(), [(350, 220)])
+
+    def test_not_found_does_not_click(self):
+        find = FoundAfter(None)
+        task = self.player.play([wait_until(300, find), click_target(find), wait(50),
+                                 click_target(find, PressType.UP), key_down("e")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.names(), ["key_down"])  # rest of the macro still plays
+
+    def test_each_play_clicks_where_it_found_this_time(self):
+        find = FoundAfter(box(300, 200))
+        cmds = [wait_until(1000, find), click_target(find)]
+        self.wait_for(self.player.play(cmds))
+        find.area = box(600, 500)
+        self.wait_for(self.player.play(cmds))
+        self.assertEqual(self.moves(), [(350, 220), (650, 520)])
+
+    def test_plain_click_unchanged(self):
+        task = self.player.play([click(7, 8)])
+        self.wait_for(task)
+        self.assertEqual(self.moves(), [(7, 8)])
+
+
+class TestStopIfUnmet(PlayerTest):
+    def test_timeout_stops_macro_and_says_why(self):
+        task = self.player.play([key_down("a"), wait_until(400, FoundAfter(None), True),
+                                 key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.names(), ["key_down"])  # "b" never pressed
+        self.assertEqual(task.error, "gave up after 0.4 s waiting for the Play button")
+        self.assertIs(task.result, False)
+        self.assertAlmostEqual(time.monotonic() - self.ct.start, 0.4, delta=TOLERANCE)
+
+    def test_check_error_stops_macro_and_says_why(self):
+        task = self.player.play([wait_until(2000, Raises(), True), key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.events, [])
+        self.assertIn("screen read failed", task.error)
+        self.assertIn("Raises", task.error)
+
+    def test_met_carries_on(self):
+        find = FoundAfter(box(300, 200), seconds=0.2)
+        task = self.player.play([wait_until(2000, find, True), click_target(find), key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.names(), ["move_mouse", "mouse_down", "key_down"])
+        self.assertIsNone(task.error)
+
+    def test_read_finishing_after_timeout_does_not_click(self):
+        # the check is still reading when time runs out, then finds the button
+        find = FoundAfter(box(300, 200), check_seconds=0.5)
+        task = self.player.play([wait_until(200, find, True), click_target(find)])
+        self.wait_for(task)
+        time.sleep(0.5)  # let the read finish
+        self.assertIsNotNone(find.found)
+        self.assertEqual(self.ct.events, [])
+        self.assertIsNotNone(task.error)
+
+    def test_timeout_after_pause_still_stops(self):
+        task = self.player.play([wait_until(400, FoundAfter(None), True), key_down("b")])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.4)
+        self.player.resume()
+        self.wait_for(task)
+        self.assertEqual(self.ct.events, [])
+        self.assertIn("gave up", task.error)
+        # 0.1 s before the pause + 0.3 s after resuming
+        self.assertAlmostEqual(time.monotonic() - self.ct.start, 0.7, delta=TOLERANCE)
+
+    def test_can_play_again_after_stopping(self):
+        failed = self.player.play([wait_until(200, FoundAfter(None), True)])
+        self.wait_for(failed)
+        task = self.player.play([key_down("a")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.names(), ["key_down"])
+        self.assertIsNone(task.error)
 
 
 class TestPauseResume(PlayerTest):

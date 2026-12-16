@@ -211,6 +211,7 @@ class TestLoadClickText(FindTextTest):
         self.assertEqual((find.game, find.screen, find.button), ("tower", "lobby", "play"))
         self.assertEqual(wait_till.info.max_duration, 5000)
         self.assertEqual((down.info.press_type, up.info.press_type), (PressType.DOWN, PressType.UP))
+        self.assertTrue(wait_till.info.stop_if_unmet)
         self.assertIs(down.info.target, find)
         self.assertIs(up.info.target, find)
         self.assertEqual(hold.info.duration, 80)
@@ -257,6 +258,59 @@ class TestLoadClickText(FindTextTest):
             Macro().load_commands("tower", None, "go")
         self.assertIn("go, command 0", str(caught.exception))
         self.assertIn("no button called 'shop'", str(caught.exception))
+
+
+class TestButtonVisible(FindTextTest):
+    def entry(self, **extra):
+        return {"type": "wait_until", "max_duration": 600000, "condition": "button_visible",
+                "screen": "lobby", "button": "play", **extra}
+
+    def test_registered(self):
+        self.assertIs(waitCondition.CONDITIONS["button_visible"], FindText)
+        self.assertIn("always", waitCondition.CONDITIONS)
+
+    def test_builds_find_text(self):
+        [cmd] = commands_from_dict(self.entry(), "tower")
+        find = cmd.info.condition
+        self.assertEqual(cmd.type, CommandType.WAIT_UNTIL)
+        self.assertIsInstance(find, FindText)
+        self.assertEqual((find.game, find.screen, find.button), ("tower", "lobby", "play"))
+        self.assertEqual(cmd.info.max_duration, 600000)
+        self.assertFalse(cmd.info.stop_if_unmet)  # unlike click_text, carries on if unmet
+
+    def test_waits_without_clicking(self):
+        [cmd] = commands_from_dict(self.entry(), "tower")
+        self.reader.screen = [text_box("Play", 1800, 700)]
+        self.assertTrue(cmd.info.condition.is_met())
+
+    def test_bad_entries(self):
+        bad = [
+            (self.entry(), None, "needs to know the game"),
+            (self.entry(screen=None), "tower", 'needs a "screen" and a "button"'),
+            (self.entry(button=""), "tower", 'needs a "screen" and a "button"'),
+            (self.entry(button="shop"), "tower", "no button called 'shop'"),
+            (self.entry(condition="nope"), "tower", "unknown condition 'nope'"),
+        ]
+        for entry, game, message in bad:
+            with self.subTest(entry=entry, game=game):
+                with self.assertRaises(ValueError) as caught:
+                    commands_from_dict(entry, game)
+                self.assertIn(message, str(caught.exception))
+                if message.startswith("needs"):
+                    self.assertIn("'button_visible'", str(caught.exception))
+
+    def test_always_still_works_without_game(self):
+        [cmd] = commands_from_dict({"type": "wait_until", "max_duration": 10,
+                                    "condition": "always"})
+        self.assertTrue(cmd.info.condition.is_met())
+
+    def test_loader_passes_game(self):
+        folder = self.tmp / "macros" / "tower"
+        folder.mkdir(parents=True)
+        (folder / "end.json").write_text(json.dumps([self.entry()]), encoding="utf-8")
+        macro = Macro()
+        macro.load_commands("tower", None, "end")
+        self.assertEqual(macro.commands[0].info.condition.game, "tower")
 
 
 if __name__ == "__main__":

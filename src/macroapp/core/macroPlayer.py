@@ -43,6 +43,7 @@ class Task:
     remaining: float | None = None          # seconds left on its wait, saved while PAUSED
     paused_from: TaskState | None = None    # SLEEPING or BLOCKED, to go back to on resume
     checking: bool = False                  # a condition check is running on a worker
+    error: str | None = None                # why the macro stopped early, if it did
 
 
 @dataclass(order=True)
@@ -217,7 +218,13 @@ class MacroPlayer():
                 else:
                     self.ct.key_up(info.key)
             case InputType.MOUSE:
-                self.ct.move_mouse(info.x, info.y)
+                if info.target is None:
+                    x, y = info.x, info.y
+                elif info.target.found is not None:
+                    x, y = info.target.found.center  # click_text: where it was found
+                else:
+                    return  # click_text whose button wasn't found: never click blindly
+                self.ct.move_mouse(x, y)
                 if info.press_type == PressType.DOWN:
                     self.ct.mouse_down()
                 else:
@@ -263,7 +270,9 @@ class MacroPlayer():
             return
         
         if error is not None:
-            # some error has occured
+            if task.wait.stop_if_unmet:
+                self._fail(task, f"couldn't check for {task.wait.condition}: {error!r}")
+                return
             # TODO: print out the error, for now continue on like usual
             self._finish_wait_until(task, False)
             return
@@ -278,6 +287,10 @@ class MacroPlayer():
         if task.state != TaskState.BLOCKED:
             return
 
+        if task.wait.stop_if_unmet:
+            seconds = task.wait.max_duration / 1000
+            self._fail(task, f"gave up after {seconds:g} s waiting for {task.wait.condition}")
+            return
         # TODO: print out error
         self._finish_wait_until(task, False)
 
@@ -319,6 +332,11 @@ class MacroPlayer():
             # checks in a row on every failure
             if not task.checking:
                 self._start_check(task)
+
+    def _fail(self, task, reason):
+        task.error = reason
+        task.result = False
+        self._stop()
 
     def _stop(self):
         task = self.task

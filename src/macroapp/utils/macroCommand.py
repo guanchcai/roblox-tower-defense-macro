@@ -51,6 +51,11 @@ class Command:
             {"type": "mouse",      "press": "down" | "up", "x": 100, "y": 200}
             {"type": "wait",       "duration": <ms>}
             {"type": "wait_until", "max_duration": <ms>, "condition": "always"}
+            {"type": "run",        "macro": "lobby_to_dungeon"}
+
+        "run" plays another macro file (path relative to the game's folder) in
+        its place. It's expanded by Macro.load_commands when the file loads, so
+        it never gets here: from_dict rejects it.
 
         Raises ValueError if the entry is invalid.
         """
@@ -77,6 +82,10 @@ class Command:
                     info = WaitUntil(int(entry["max_duration"]),
                                      condition_from_name(entry["condition"]))
                     return cls(CommandType.WAIT_UNTIL, info)
+
+                case "run":
+                    raise ValueError('"run" is expanded when a macro file loads '
+                                     '(Macro.load_commands), not by from_dict')
 
                 case other:
                     raise ValueError(f"unknown type {other!r}")

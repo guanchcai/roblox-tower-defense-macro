@@ -1,6 +1,10 @@
+import ctypes
+import sys
 import time
 
 import pyautogui
+
+MOUSEEVENTF_MOVE = 0x0001  # mouse_event: relative movement, like a real mouse
 
 # pyautogui waits 0.1 s after every call by default; the macro player does its own timing
 pyautogui.PAUSE = 0
@@ -40,6 +44,14 @@ class Controller:
 
     def move_mouse(self, x, y):
         pyautogui.moveTo(x, y)
+        if sys.platform == "win32":
+            # moveTo teleports the cursor (SetCursorPos) without sending any
+            # movement input, and Roblox only notices the mouse when it moves,
+            # so a click there lands on nothing. Nudge it 1 px and back with
+            # real relative movement, like jiggling the mouse, so the game sees
+            # it arrive.
+            ctypes.windll.user32.mouse_event(MOUSEEVENTF_MOVE, 1, 0, 0, 0)
+            ctypes.windll.user32.mouse_event(MOUSEEVENTF_MOVE, -1, 0, 0, 0)
 
     def mouse_down(self):
         pyautogui.mouseDown()

@@ -55,10 +55,12 @@ class FindText(Condition):
     in macroCommand.commands_from_dict).
 
     Each check takes a new screenshot (the last click may have changed the
-    screen) and looks:
-      1. where the button was last found at this window size, plus a margin
-      2. if it's not there (or was never found), in the whole window,
-         and stores where it was found for next time.
+    screen) and looks in one place:
+      - if the button was found before at this window size: only there, plus
+        a margin. Not there means not met; the player checks again until
+        its time runs out.
+      - if it never was: the whole window, storing where it was found so
+        later checks only look there.
 
     Not in CONDITIONS: it needs a game, screen and button, so it's only made
     by click_text.
@@ -83,13 +85,11 @@ class FindText(Condition):
         text = profile.text_of(self.screen, self.button)
         stored = profile.get_button(self.screen, self.button, window)
 
-        found = None
-        if stored is not None:
+        if stored is None:
+            found = self._look(text, window, None)
+        else:
             region = _padded(stored, window)
-            if region is not None:
-                found = self._look(text, region, stored)
-        if found is None:
-            found = self._look(text, window, stored)
+            found = self._look(text, region, stored) if region is not None else None
         if found is None:
             return False
 

@@ -115,16 +115,24 @@ class TestFindText(FindTextTest):
         p = SEARCH_PADDING
         self.assertEqual(self.reader.reads, [(1800 - p, 700 - p, 100 + 2 * p, 40 + 2 * p)])
 
-    def test_moved_reads_whole_window_and_stores_new_place(self):
+    def test_not_at_stored_place_gives_up_without_reading_whole_window(self):
         self.store("lobby", "play", text_box("Play", 1800, 700))
-        moved = text_box("Play", 1200, 300)
-        self.reader.screen = [moved]
+        self.reader.screen = [text_box("Play", 1200, 300)]  # elsewhere in the window
+        find = FindText("tower", "lobby", "play")
+        self.assertFalse(find.is_met())
+        self.assertIsNone(find.found)
+        self.assertEqual(len(self.reader.reads), 1)
+        self.assertNotEqual(self.reader.reads[0], self.whole_window())
+        self.assertEqual(self.stored(), {"x": 800, "y": 600, "w": 100, "h": 40})  # unchanged
+
+    def test_moved_a_little_is_found_and_stored(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        nudged = text_box("Play", 1820, 690)  # still inside the margin
+        self.reader.screen = [nudged]
         find = FindText("tower", "lobby", "play")
         self.assertTrue(find.is_met())
-        self.assertEqual(find.found, moved)
-        self.assertEqual(len(self.reader.reads), 2)
-        self.assertEqual(self.reader.reads[1], self.whole_window())
-        self.assertEqual(self.stored(), {"x": 200, "y": 200, "w": 100, "h": 40})
+        self.assertEqual(find.found, nudged)
+        self.assertEqual(self.stored(), {"x": 820, "y": 590, "w": 100, "h": 40})
 
     def test_search_around_stored_stays_inside_window(self):
         corner = text_box("Play", WINDOW.x + 5, WINDOW.y + 5)
@@ -157,8 +165,9 @@ class TestFindText(FindTextTest):
 
     def test_two_matches_picks_closest_to_stored(self):
         self.store("lobby", "play", text_box("Play", 1800, 700))
-        near = text_box("Play", 1850, 750)  # outside the padded search, so a whole-window read
-        far = text_box("Play", 1100, 200)
+        # both inside the margin around the stored place
+        near = text_box("Play", 1810, 710)
+        far = text_box("Play", 1760, 660)
         self.reader.screen = [far, near]
         find = FindText("tower", "lobby", "play")
         self.assertTrue(find.is_met())

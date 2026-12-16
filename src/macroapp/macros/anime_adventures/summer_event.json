@@ -1,0 +1,4 @@
+[
+    {"type": "click_text", "screen": "lobby", "button": "play"},
+    {"type": "click_text", "screen": "lobby", "button": "summer_event"}
+]

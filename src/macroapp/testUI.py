@@ -8,9 +8,12 @@ Run with:
                 isn't recorded), cancels the countdown, or stops the macro playing
     F3  Play    plays the last recording
     F4  Pause   pauses / resumes the macro playing
+    F5  Preset  brings Roblox to the front and plays PRESET (a hand-written
+                macro), timing the run and how long each button took to find
 
 The hotkeys work while another window (the game) has focus. The last recording
 is saved to macros/test/last_recording.json, so it's still there next time.
+Preset timings are also printed to the console, to compare runs.
 """
 import json
 import queue
@@ -22,10 +25,14 @@ from pynput import keyboard
 from core.macro import MACROS_DIR, Macro
 from core.macroPlayer import TaskState
 from core.recorder import Recorder
+from utils.macroCommand import CommandType
+from utils.robloxWindow import focus_roblox
+from utils.waitCondition import FindText
 
 COUNTDOWN = 3     # seconds before recording starts
 TRIM_MS = 1000    # dropped from the end of each recording
 GAME, NAME = "test", "last_recording"
+PRESET_GAME, PRESET_NAME = "anime_adventures", "summer_event"
 
 IDLE_COLOUR, COUNTDOWN_COLOUR, RECORDING_COLOUR = "#444444", "#d98200", "#d0312d"
 PLAYING_COLOUR, PAUSED_COLOUR = "#2e7d32", "#1565c0"
@@ -40,23 +47,30 @@ class TestUI:
         self.countdown_left = 0
         self.countdown_job = None  # the pending tick, so Stop can cancel it
         self.record_start = 0.0
+        self.play_start = None     # when the preset started, to time it
+        self.run_times = []        # seconds each finished preset run took
 
         self.root = tk.Tk()
         self.root.title("Macro test")
         self.root.attributes("-topmost", True)  # stay visible over the game
+        # NOTE: test-only problem. Screen reading sees whatever is on screen, this
+        # window included: if it overlaps the Roblox window, "Play" on its own
+        # Play button gets found and clicked. Keep it off the game while testing.
+        # The real app won't have this: Roblox will be in front, the app behind it.
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.status = tk.Label(self.root, font=("Segoe UI", 20, "bold"), width=18)
         self.status.pack(padx=12, pady=(12, 4))
         self.info = tk.Label(self.root, font=("Segoe UI", 9), fg="#666666",
-                             wraplength=360, justify="center")
+                             wraplength=420, justify="left")
         self.info.pack(padx=12, pady=(0, 8))
 
         buttons = tk.Frame(self.root)
         buttons.pack(padx=12, pady=(0, 12))
         for label, key, action in [("Record", "F1", self.record), ("Stop", "F2", self.stop),
-                                   ("Play", "F3", self.play), ("Pause", "F4", self.pause)]:
+                                   ("Play", "F3", self.play), ("Pause", "F4", self.pause),
+                                   ("Preset", "F5", self.play_preset)]:
             tk.Button(buttons, text=f"{label}\n{key}", width=8, command=action) \
                 .pack(side="left", padx=3)
 
@@ -68,6 +82,7 @@ class TestUI:
             "<f2>": lambda: self.actions.put(self.stop),
             "<f3>": lambda: self.actions.put(self.play),
             "<f4>": lambda: self.actions.put(self.pause),
+            "<f5>": lambda: self.actions.put(self.play_preset),
         })
         self.hotkeys.start()
 
@@ -114,6 +129,7 @@ class TestUI:
         elif self.is_playing():
             self.macro.player.stop()
             self.task = None
+            self.play_start = None
             self.set_info("Stopped playing")
 
     def play(self):
@@ -132,6 +148,46 @@ class TestUI:
             self.set_info("The recording is empty")
         else:
             self.set_info("F4 to pause, F2 to stop")
+
+    def play_preset(self):
+        if self.mode != "idle" or self.is_playing():
+            return
+        try:
+            # the first load takes a few seconds: it starts the OCR
+            self.macro.load_commands(PRESET_GAME, None, PRESET_NAME)
+        except (ValueError, OSError) as error:
+            self.set_info(f"Couldn't load the preset: {error}")
+            return
+        if not focus_roblox():
+            self.set_info("Couldn't bring Roblox to the front: is it open?")
+            return
+        self.task = self.macro.play_macro()
+        self.play_start = time.monotonic()
+        self.set_info(f"Playing {PRESET_GAME}/{PRESET_NAME}. F4 to pause, F2 to stop")
+
+    def _preset_report(self, task):
+        """How the preset run went: total time, then each button's find."""
+        seconds = time.monotonic() - self.play_start
+        self.play_start = None
+        lines = []
+        if task.error:
+            lines.append(f"Stopped after {seconds:.1f} s: {task.error}")
+        else:
+            self.run_times.append(seconds)
+            lines.append(f"Run {len(self.run_times)} took {seconds:.1f} s")
+        for cmd in task.cmds:
+            find = cmd.info.condition if cmd.type == CommandType.WAIT_UNTIL else None
+            if not isinstance(find, FindText) or find.reads == 0:
+                continue
+            if find.seconds_to_find is not None and find.found is not None:
+                lines.append(f"  {find.button}: {find.seconds_to_find:.2f} s, "
+                             f"{find.reads} read(s), {find.searched}")
+            else:
+                lines.append(f"  {find.button}: not found after {find.reads} read(s) "
+                             f"of the {find.searched}; last read {find.last_read}")
+        if self.run_times:
+            lines.append("Runs: " + ", ".join(f"{t:.1f} s" for t in self.run_times))
+        return "\n".join(lines)
 
     def pause(self):
         if not self.is_playing():
@@ -163,7 +219,11 @@ class TestUI:
 
         if self.task is not None and self.task.state == TaskState.DONE:
             # finished by itself (stop() clears it straight away)
-            if self.task.error:
+            if self.play_start is not None:
+                report = self._preset_report(self.task)
+                print(report, flush=True)
+                self.set_info(report)
+            elif self.task.error:
                 self.set_info(f"Stopped: {self.task.error}")
             else:
                 self.set_info("Finished playing")

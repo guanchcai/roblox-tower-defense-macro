@@ -222,3 +222,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Recordings saved by the test UI
+src/macroapp/macros/test/last_recording.json

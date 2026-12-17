@@ -11,6 +11,11 @@ A file looks like this:
         "1920x1080": {
           "lobby": {"play": {"x": 812, "y": 640, "w": 120, "h": 48}}
         }
+      },
+      "readables": {
+        "1920x1080": {
+          "in_game": {"coins": {"x": 1650, "y": 40, "w": 200, "h": 36}}
+        }
       }
     }
 
@@ -20,6 +25,9 @@ A file looks like this:
 - positions: where each button was last found, per window size and screen,
              relative to the window's top left corner. Filled in as buttons
              are found.
+- readables: areas that show a changing value (coins, the wave number), per
+             window size and screen, relative to the window. There's no fixed
+             text to search for, so they're set by hand (set_readable).
 
 Positions are kept per window size because a game's layout doesn't scale
 evenly (lists wrap, things get pushed around), so a position seen at one size
@@ -38,11 +46,11 @@ def size_key(window):
 
 
 class GameProfile:
-    def __init__(self, game, buttons=None, positions=None):
+    def __init__(self, game, buttons=None, positions=None, readables=None):
         self.game = game
         self.buttons = {screen: dict(names) for screen, names in (buttons or {}).items()}
-        self.positions = {size: {screen: dict(found) for screen, found in screens.items()}
-                          for size, screens in (positions or {}).items()}
+        self.positions = _copy_sizes(positions)
+        self.readables = _copy_sizes(readables)
 
     @staticmethod
     def path_for(game):
@@ -60,7 +68,8 @@ class GameProfile:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            profile = cls(game, data.get("buttons"), data.get("positions"))
+            profile = cls(game, data.get("buttons"), data.get("positions"),
+                          data.get("readables"))
             profile._check()
         except (json.JSONDecodeError, AttributeError, TypeError, ValueError) as error:
             raise ValueError(f"{path.name}: {error}") from None
@@ -74,7 +83,8 @@ class GameProfile:
         """
         path = self.path_for(self.game)
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"buttons": self.buttons, "positions": self.positions}
+        data = {"buttons": self.buttons, "positions": self.positions,
+                "readables": self.readables}
         temp = path.with_suffix(".json.tmp")
         with open(temp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
@@ -113,9 +123,28 @@ class GameProfile:
         """
         self.text_of(screen, name)  # check it exists
         screens = self.positions.setdefault(size_key(window), {})
-        screens.setdefault(screen, {})[name] = {
-            "x": area.x - window.x, "y": area.y - window.y, "w": area.w, "h": area.h,
-        }
+        screens.setdefault(screen, {})[name] = _relative(area, window)
+
+    def has_readable(self, screen, name):
+        """Whether `name` on `screen` has an area set at any window size."""
+        return any(name in screens.get(screen, {}) for screens in self.readables.values())
+
+    def get_readable(self, screen, name, window):
+        """The area `name` on `screen` is read from in a window this size, in
+        screen coordinates, or None if it hasn't been set for this size."""
+        box = self.readables.get(size_key(window), {}).get(screen, {}).get(name)
+        if box is None:
+            return None
+        return Area(name, window.x + box["x"], window.y + box["y"], box["w"], box["h"],
+                    AreaType.READABLE)
+
+    def set_readable(self, screen, name, area, window):
+        """Read `name` on `screen` from `area` (screen coordinates) in windows
+        the size of `window`. Doesn't save."""
+        if not screen or not name:
+            raise ValueError("a readable needs a screen and a name")
+        screens = self.readables.setdefault(size_key(window), {})
+        screens.setdefault(screen, {})[name] = _relative(area, window)
 
     def _check(self):
         """Check a loaded file makes sense: texts are strings, positions are only
@@ -133,3 +162,20 @@ class GameProfile:
                     if set(box) != {"x", "y", "w", "h"}:
                         raise ValueError(f"position of {name!r} on {screen!r} at {size} "
                                          f"needs x, y, w and h")
+        for size, screens in self.readables.items():
+            for screen, areas in screens.items():
+                for name, box in areas.items():
+                    if set(box) != {"x", "y", "w", "h"}:
+                        raise ValueError(f"readable {name!r} on {screen!r} at {size} "
+                                         f"needs x, y, w and h")
+
+
+def _copy_sizes(sizes):
+    """A copy of window size -> screen -> name -> box, so edits don't change the original."""
+    return {size: {screen: dict(boxes) for screen, boxes in screens.items()}
+            for size, screens in (sizes or {}).items()}
+
+
+def _relative(area, window):
+    """`area` (screen coordinates) as a box relative to the window's top left."""
+    return {"x": area.x - window.x, "y": area.y - window.y, "w": area.w, "h": area.h}

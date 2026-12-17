@@ -1,9 +1,11 @@
+import operator
+import re
 import threading
 import time
 
 from macroapp.vision.area import Area, AreaType
-from macroapp.game_profile import GameProfile
-from macroapp.vision.text_match import find_phrase
+from macroapp.game_profile import GameProfile, size_key
+from macroapp.vision.text_match import find_phrase, squash
 
 SEARCH_PADDING = 40  # px searched around a stored position, in case the button moved a bit
 
@@ -172,3 +174,114 @@ class FindText(Condition):
             return (x - sx) ** 2 + (y - sy) ** 2
 
         return min(matches, key=distance)
+
+
+class ReadArea(Condition):
+    """Reads one of the game's readables (an area set by hand in
+    data/memory/<game>.json, see GameProfile.set_readable) and compares what it
+    says with `value`. ReadNumber and ReadText say how.
+
+    Each check takes a new screenshot of just that area. The area should hold
+    one line: its text is read left to right. A window size the area hasn't
+    been set for is an error, since the check could never be met.
+    """
+    OPS = ()  # the "op"s it accepts
+
+    def __init__(self, game, screen, area, op, value):
+        super().__init__()
+        self.game = game
+        self.screen = screen
+        self.area = area
+        self.op = op
+        self.value = value
+        self.last_read = None  # the text the last check read, to see what it saw
+
+    def __str__(self):
+        return f"{self.area} on screen {self.screen!r} {self.op} {self.value!r}"
+
+    @classmethod
+    def from_entry(cls, entry, game):
+        """From an entry with a "screen", an "area", an "op" and a "value".
+        Checks the area exists now, so a typo shows when the macro loads."""
+        kind = entry.get("condition")
+        if not game:
+            raise ValueError(f"{kind!r} needs to know the game (load it with Macro.load_commands)")
+        screen, area = entry.get("screen"), entry.get("area")
+        if not isinstance(screen, str) or not screen or not isinstance(area, str) or not area:
+            raise ValueError(f'{kind!r} needs a "screen" and an "area"')
+        op = entry.get("op")
+        if op not in cls.OPS:
+            raise ValueError(f'{kind!r} needs "op": one of {list(cls.OPS)}, not {op!r}')
+        value = cls.check_value(entry.get("value"), kind)
+        if not GameProfile.load(game).has_readable(screen, area):
+            raise ValueError(f"no readable called {area!r} on screen {screen!r} in {game}")
+        shared_reader()
+        return cls(game, screen, area, op, value)
+
+    @staticmethod
+    def check_value(value, kind):
+        """`value` if it's the right kind for this condition, else ValueError."""
+        raise NotImplementedError
+
+    def compare(self, boxes):
+        """Whether the boxes read (left to right; their text is in last_read) meet it."""
+        raise NotImplementedError
+
+    def is_met(self):
+        from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
+        window = get_roblox_area()
+        if window is None:
+            return False  # not open or minimised
+
+        region = GameProfile.load(self.game).get_readable(self.screen, self.area, window)
+        if region is None:
+            raise ValueError(f"{self.area!r} on screen {self.screen!r} has no area set "
+                             f"for a {size_key(window)} window")
+        with _read_lock:
+            boxes = shared_reader().read_area(region)
+        boxes.sort(key=lambda box: box.x)
+        self.last_read = " ".join(box.content for box in boxes)
+        return self.compare(boxes)
+
+
+_NUMBER = re.compile(r"\d[\d,]*")  # 1250 or 1,250
+
+
+class ReadNumber(ReadArea):
+    """Registered as "number": the first number in the area ("1,250" is 1250,
+    "Wave 12/30" is 12) compared with "op" and "value". Nothing readable as a
+    number means not met: it may not be showing yet."""
+    OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt,
+           "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+
+    @staticmethod
+    def check_value(value, kind):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f'{kind!r} needs "value": a number, not {value!r}')
+        return value
+
+    def compare(self, boxes):
+        found = _NUMBER.search(self.last_read)
+        if found is None:
+            return False
+        return self.OPS[self.op](int(found.group().replace(",", "")), self.value)
+
+
+class ReadText(ReadArea):
+    """Registered as "text". Ignoring case, spacing and punctuation:
+      - "contains": the area has `value`'s words, whole and in order (as
+        click_text matches buttons, so "Play" isn't in "Replay")
+      - "equals":   the area says exactly `value`
+    """
+    OPS = ("contains", "equals")
+
+    @staticmethod
+    def check_value(value, kind):
+        if not isinstance(value, str) or not squash(value):
+            raise ValueError(f'{kind!r} needs "value": some text, not {value!r}')
+        return value
+
+    def compare(self, boxes):
+        if self.op == "contains":
+            return bool(find_phrase(boxes, self.value))
+        return squash(self.last_read) == squash(self.value)

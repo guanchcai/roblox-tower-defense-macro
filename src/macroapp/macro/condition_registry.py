@@ -3,13 +3,15 @@
 Kept apart from conditions.py and logical_operations.py because it needs both,
 and "and" / "or" / "not" need condition_from_entry to build their parts.
 """
-from macroapp.macro.conditions import Condition, FindText
+from macroapp.macro.conditions import Condition, FindText, ReadNumber, ReadText
 from macroapp.macro.logical_operations import ConditionAnd, ConditionNot, ConditionOr
 
 # Register new Condition classes here; each builds itself with from_entry.
 CONDITIONS = {
     "always": Condition,           # met straight away
     "button_visible": FindText,    # needs "screen" and "button"
+    "number": ReadNumber,          # needs "screen", "area", "op" (== != < <= > >=), "value"
+    "text": ReadText,              # needs "screen", "area", "op" (contains, equals), "value"
     "and": ConditionAnd,           # "of": [C, C]
     "or": ConditionOr,             # "of": [C, C]
     "not": ConditionNot,           # "of": C

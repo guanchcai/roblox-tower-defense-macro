@@ -61,6 +61,17 @@ class TestFocusRoblox(unittest.TestCase):
         user32.SetForegroundWindow.assert_not_called()
         user32.keybd_event.assert_not_called()
 
+    def test_waits_for_the_switch(self):
+        # Windows switches a moment after being asked: the first checks still
+        # see the old window
+        user32 = mock.Mock()
+        user32.IsIconic.return_value = False
+        user32.GetForegroundWindow.side_effect = [7, 7, 42]
+        with mock.patch.object(robloxWindow.pygetwindow, "getWindowsWithTitle",
+                               return_value=[SimpleNamespace(title="Roblox", _hWnd=42)]), \
+                mock.patch.object(robloxWindow.ctypes, "windll", SimpleNamespace(user32=user32)):
+            self.assertTrue(focus_roblox())
+
     def test_windows_refuses(self):
         result, _ = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)], comes_to_front=False)
         self.assertFalse(result)

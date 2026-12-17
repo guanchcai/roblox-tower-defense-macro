@@ -1,4 +1,5 @@
 import ctypes
+import time
 from ctypes import wintypes   # Windows struct types: RECT, POINT
 import numpy as np
 import pygetwindow            # finding windows by title (already installed with pyautogui)
@@ -85,6 +86,27 @@ def capture_roblox():
 SW_RESTORE = 9          # ShowWindow: un-minimise
 VK_MENU = 0x12          # the Alt key
 KEYEVENTF_KEYUP = 0x2
+FOCUS_WAIT = 0.5        # seconds to wait for a window to come to the front
+
+
+def focus_window(hwnd, wait=FOCUS_WAIT):
+    """Bring a window to the front. Returns True once it's there, False if it
+    still isn't after `wait` seconds (Windows refused).
+    """
+    user32 = ctypes.windll.user32
+    # Windows only lets the app you last used bring a window to the front,
+    # and a hotkey heard in the background doesn't count. Tapping Alt first
+    # is the usual way round it: it counts as using the keyboard.
+    user32.keybd_event(VK_MENU, 0, 0, 0)
+    user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+    user32.SetForegroundWindow(hwnd)
+    # The switch happens a moment after asking, not straight away
+    deadline = time.monotonic() + wait
+    while user32.GetForegroundWindow() != hwnd:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.005)
+    return True
 
 
 def focus_roblox():
@@ -101,12 +123,6 @@ def focus_roblox():
         hwnd = window._hWnd
         if user32.IsIconic(hwnd):  # minimised
             user32.ShowWindow(hwnd, SW_RESTORE)
-        # Windows only lets the app you last used bring a window to the front,
-        # and a hotkey heard in the background doesn't count. Tapping Alt first
-        # is the usual way round it: it counts as using the keyboard.
-        user32.keybd_event(VK_MENU, 0, 0, 0)
-        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
-        user32.SetForegroundWindow(hwnd)
-        return user32.GetForegroundWindow() == hwnd
+        return focus_window(hwnd)
 
     return False

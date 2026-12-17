@@ -9,8 +9,8 @@ from enum import Enum, auto
 from typing import Callable
 
 from macroapp.input.controller import Controller
-from macroapp.macro.command import (ActionCommand, Command, CommandType, InputType, PressType,
-                                    WaitCommand, WaitUntil)
+from macroapp.macro.command import (ActionCommand, Command, CommandType, InputType, JumpIfNot,
+                                    PressType, WaitCommand, WaitUntil)
 
 POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition
 
@@ -37,6 +37,7 @@ class Task:
     pc: int = 0
     state: TaskState = TaskState.READY
     wait: WaitUntil | None = None
+    jump: JumpIfNot | None = None           # the jump_if_not whose check is running, if any
     deadline: float | None = None
     clock: float = 0.0                      # when the macro should be now; waits count from here
     result: bool | None = None
@@ -44,6 +45,7 @@ class Task:
     remaining: float | None = None          # seconds left on its wait, saved while PAUSED
     paused_from: TaskState | None = None    # SLEEPING or BLOCKED, to go back to on resume
     checking: bool = False                  # a condition check is running on a worker
+    check_id: int = 0                       # which check is the current one; older ones are ignored
     error: str | None = None                # why the macro stopped early, if it did
 
 
@@ -64,6 +66,7 @@ class Play:
 @dataclass
 class CheckDone:
     task: Task
+    check_id: int
     result: bool | None
     error: BaseException | None = None
 
@@ -118,11 +121,17 @@ class MacroPlayer():
 
     def run(self):
         while self._running:
+            # Take the timers due now, then fire them. A timer added while firing
+            # (a loop's 0 s yield) waits for the next round, after the inbox has
+            # been read: otherwise a loop would keep this inner part busy forever
+            # and pause / stop would never get through
+            due = []
             while len(self.timers) > 0 and (self.timers[0].time <= now() or self.timers[0].cancelled):
-                timer = heapq.heappop(self.timers)
-                if not timer.cancelled:
+                due.append(heapq.heappop(self.timers))
+            for timer in due:
+                if not timer.cancelled:  # an earlier one in this round may have cancelled it
                     timer.action()
-        
+
             try:
                 msg = self.inbox.get(timeout=self._time_until_next_timer())   # sleeps until a message arrives OR the timeout runs out
             except queue.Empty:
@@ -147,8 +156,9 @@ class MacroPlayer():
                 self.task = task
                 task.clock = now()
                 self._make_ready(task)
-            case CheckDone(task, result, error):
-                self._on_check_done(task, result, error)
+            case CheckDone(task, check_id, result, error):
+                if check_id == task.check_id:  # else it's from a wait that already ended
+                    self._on_check_done(task, result, error)
             case Pause():
                 self._pause()
             case Resume():
@@ -190,17 +200,32 @@ class MacroPlayer():
 
     def _run_task(self, task: Task):
         task.state = TaskState.RUNNING
-        while task.state == TaskState.RUNNING:            
+        while task.state == TaskState.RUNNING:
             if task.pc == len(task.cmds):
                 task.state = TaskState.DONE
                 break
 
-            cmd = task.cmds[task.pc]
-            self._play_command(cmd)
+            here = task.pc
+            # Set straight away, even if the command just put the task to sleep:
+            # it wakes up at task.pc, so a wait that didn't move it on would run again
+            task.pc = self._play_command(task, task.cmds[here])
 
-            task.pc += 1
+            if task.pc <= here and task.state == TaskState.RUNNING:
+                self._yield(task)  # went back: a loop
 
-    def _play_command(self, cmd: Command):
+    def _yield(self, task: Task):
+        """Lets the scheduler read its inbox before the task carries on.
+
+        Every pass of a loop goes through here, so a loop with no waits in it
+        (only key presses) can't keep the scheduler busy forever and miss
+        pause and stop. It's a 0 s sleep, so pausing it works like any sleep.
+        """
+        task.state = TaskState.SLEEPING
+        task.deadline = now()
+        self._add_timer(task, task.deadline, lambda: self._make_ready(task))
+
+    def _play_command(self, task: Task, cmd: Command) -> int:
+        """Plays one command and returns the index of the next one to play."""
         match cmd.type:
             case CommandType.ACTION:
                 self._play_action(cmd.info)
@@ -208,8 +233,22 @@ class MacroPlayer():
                 self._wait(cmd.info)
             case CommandType.WAIT_UNTIL:
                 self._wait_cond(cmd.info)
-            case _:
-                pass
+            case CommandType.JUMP:
+                return self._checked_target(task, cmd.info.target)
+            case CommandType.JUMP_IF_NOT:
+                # Carries on to the next command unless the check says otherwise:
+                # _on_jump_check_done moves pc to the target then
+                self._jump_check(task, cmd.info)
+            case other:
+                self._fail(task, f"command {task.pc}: can't play a {other} command")
+        return task.pc + 1
+
+    def _checked_target(self, task: Task, target: int) -> int:
+        """`target` if it's a command of this macro (or its end), else stops the macro."""
+        if not 0 <= target <= len(task.cmds):
+            self._fail(task, f"command {task.pc}: jump to {target}, but the macro has "
+                             f"{len(task.cmds)} commands")
+        return target
 
     def _play_action(self, info: ActionCommand):
         match info.input_type:
@@ -252,24 +291,41 @@ class MacroPlayer():
         self._add_timer(task, task.deadline, lambda: self._on_timeout(task))
         self._start_check(task)
 
+    def _jump_check(self, task: Task, info: JumpIfNot):
+        """Checks the condition once, on a worker like wait_until's checks."""
+        task.state = TaskState.BLOCKED
+        task.jump = info
+        task.deadline = None  # no time limit: it waits for its one check
+        self._start_check(task)
+
+    def _condition(self, task: Task):
+        return task.jump.condition if task.jump is not None else task.wait.condition
+
     def _start_check(self, task):
         """Queues up response listener on condition checks"""
+        task.check_id += 1
+        check_id = task.check_id
+
         def report(future):  # runs on the worker thread
             if future.cancelled():
                 return
             error = future.exception()
             result = None if error else future.result()
-            self.inbox.put(CheckDone(task, result, error))
+            self.inbox.put(CheckDone(task, check_id, result, error))
 
         task.checking = True
-        self.pool.submit(task.wait.condition.is_met).add_done_callback(report)
+        self.pool.submit(self._condition(task).is_met).add_done_callback(report)
 
     def _on_check_done(self, task, result, error):
         task.checking = False
         if task.state != TaskState.BLOCKED:
             # late checks
             return
-        
+
+        if task.jump is not None:
+            self._on_jump_check_done(task, result, error)
+            return
+
         if error is not None:
             if task.wait.stop_if_unmet:
                 self._fail(task, f"couldn't check for {task.wait.condition}: {error!r}")
@@ -283,6 +339,18 @@ class MacroPlayer():
             return
 
         self._finish_wait_until(task, True)
+
+    def _on_jump_check_done(self, task, result, error):
+        info, task.jump = task.jump, None
+        if error is not None:
+            self._fail(task, f"couldn't check for {info.condition}: {error!r}")
+            return
+        if not result:
+            task.pc = self._checked_target(task, info.target)
+            if task.state == TaskState.DONE:  # bad target: _fail stopped it
+                return
+        task.clock = now()  # the check took an unpredictable time: later waits count from here
+        self._make_ready(task)
 
     def _on_timeout(self, task):
         if task.state != TaskState.BLOCKED:
@@ -306,7 +374,8 @@ class MacroPlayer():
         if task is None or task.state not in (TaskState.SLEEPING, TaskState.BLOCKED):
             return
 
-        task.remaining = max(task.deadline - now(), 0)
+        # a jump_if_not's check has no deadline: it has nothing to save
+        task.remaining = None if task.deadline is None else max(task.deadline - now(), 0)
         self._cancel_timers(task)  # so the wait can't end while paused
         task.paused_from = task.state
         task.state = TaskState.PAUSED
@@ -320,6 +389,14 @@ class MacroPlayer():
             return
 
         # TODO: press down again the keys / mouse buttons released in _pause
+        if task.jump is not None:
+            # Its answer, if it came while paused, was dropped (the screen may
+            # have changed since): wait for the running check, or check again
+            task.state = TaskState.BLOCKED
+            if not task.checking:
+                self._start_check(task)
+            return
+
         task.deadline = now() + task.remaining
         if task.paused_from == TaskState.SLEEPING:
             task.clock = task.deadline  # the pause shifted the whole macro later

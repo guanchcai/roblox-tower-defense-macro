@@ -17,6 +17,8 @@ class CommandType(Enum):
     ACTION = 1
     WAIT = 2
     WAIT_UNTIL = 3
+    JUMP = 4
+    JUMP_IF_NOT = 5
 
 class CommandInfo:
     pass
@@ -42,6 +44,15 @@ class WaitUntil(CommandInfo):
     condition: Condition
     # If the condition isn't met in time (or its check fails), stop the macro
     stop_if_unmet: bool = False
+
+@dataclass(frozen=True)
+class Jump(CommandInfo):
+    target: int
+
+@dataclass(frozen=True)
+class JumpIfNot(CommandInfo):
+    target: int
+    condition: Condition
 
 @dataclass(frozen=True)
 class Command:

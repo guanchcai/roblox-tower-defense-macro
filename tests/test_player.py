@@ -505,6 +505,194 @@ class TestStop(PlayerTest):
         self.assert_clicks([(0.7, 2)])
 
 
+class Answers(Condition):
+    """Gives `answers` in turn (then the last one forever). Counts its checks;
+    each takes `check_seconds`, like a screen read."""
+
+    def __init__(self, *answers, check_seconds=0.0):
+        self.answers = list(answers)
+        self.check_seconds = check_seconds
+        self.calls = 0
+
+    def is_met(self):
+        self.calls += 1
+        time.sleep(self.check_seconds)
+        return self.answers[min(self.calls, len(self.answers)) - 1]
+
+    def __str__(self):
+        return "the answer"
+
+
+def jump(target):
+    return Command(CommandType.JUMP, Jump(target))
+
+
+def jump_if_not(condition, target):
+    return Command(CommandType.JUMP_IF_NOT, JumpIfNot(target, condition))
+
+
+class TestJump(PlayerTest):
+    def keys(self):
+        return [args[0] for _, name, args in self.ct.events if name == "key_down"]
+
+    def test_forward_jump_skips(self):
+        task = self.player.play([key_down("a"), jump(3), key_down("b"), key_down("c")])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["a", "c"])
+
+    def test_jump_to_the_end_finishes(self):
+        task = self.player.play([key_down("a"), jump(3), key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["a"])
+        self.assertIsNone(task.error)
+
+    def if_else(self, condition):
+        # if condition: press "t" else: press "e"; then press "z"
+        return [jump_if_not(condition, 3), key_down("t"), jump(4), key_down("e"), key_down("z")]
+
+    def test_if_met_runs_then(self):
+        task = self.player.play(self.if_else(Answers(True)))
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["t", "z"])
+
+    def test_if_unmet_runs_else(self):
+        task = self.player.play(self.if_else(Answers(False)))
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["e", "z"])
+
+    def test_loop_checks_every_pass(self):
+        # while condition: press "a"
+        cond = Answers(True, True, True, False)
+        task = self.player.play([jump_if_not(cond, 3), key_down("a"), jump(0), key_down("z")])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["a", "a", "a", "z"])
+        self.assertEqual(cond.calls, 4)
+
+    def test_waits_inside_a_loop_keep_time(self):
+        cond = Answers(True, True, False)
+        task = self.player.play([jump_if_not(cond, 4), key_down("a"), wait(200), jump(0)])
+        self.wait_for(task)
+        times = [t for t, name, _ in self.ct.events if name == "key_down"]
+        self.assertAlmostEqual(times[1] - times[0], 0.2, delta=TOLERANCE)
+
+    def test_tight_loop_still_stops(self):
+        """No waits in the loop: without yielding, stop would never be read."""
+        task = self.player.play([key_down("a"), key_up("a"), jump(0)])
+        self.sleep_until(0.2)
+        self.player.stop()
+        self.wait_for(task, timeout=1)
+        self.assertGreater(len(self.keys()), 1)
+        count = len(self.ct.events)
+        time.sleep(0.1)
+        self.assertEqual(len(self.ct.events), count)  # nothing after stopping
+
+    def test_jump_to_itself_still_stops(self):
+        task = self.player.play([jump(0)])
+        self.sleep_until(0.1)
+        self.player.stop()
+        self.wait_for(task, timeout=1)
+
+    def test_tight_loop_pauses_and_resumes(self):
+        task = self.player.play([key_down("a"), key_up("a"), jump(0)])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.wait_for(task, TaskState.PAUSED, timeout=1)
+        count = len(self.ct.events)
+        time.sleep(0.2)
+        self.assertEqual(len(self.ct.events), count)  # nothing while paused
+        self.player.resume()
+        time.sleep(0.1)
+        self.assertGreater(len(self.ct.events), count)
+        self.player.stop()
+        self.wait_for(task, timeout=1)
+
+    def test_check_error_stops_and_says_why(self):
+        task = self.player.play([jump_if_not(Raises(), 2), key_down("a"), key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.events, [])
+        self.assertIn("screen read failed", task.error)
+
+    def test_bad_target_stops_and_says_why(self):
+        for target in (5, -1):
+            with self.subTest(target=target):
+                self.ct.events.clear()
+                task = self.player.play([key_down("a"), jump(target), key_down("b")])
+                self.wait_for(task)
+                self.assertEqual(self.keys(), ["a"])
+                self.assertEqual(task.error,
+                                 f"command 1: jump to {target}, but the macro has 3 commands")
+
+    def test_bad_target_after_check_stops(self):
+        task = self.player.play([jump_if_not(Answers(False), 9), key_down("a")])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), [])
+        self.assertIn("jump to 9", task.error)
+
+    def test_unknown_command_stops_and_says_why(self):
+        task = self.player.play([key_down("a"), Command(CommandType.NONE, None), key_down("b")])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["a"])
+        self.assertIn("command 1: can't play", task.error)
+
+    def test_blocked_while_checking(self):
+        task = self.player.play([jump_if_not(Answers(True, check_seconds=0.3), 1)])
+        self.sleep_until(0.1)
+        self.assertEqual(task.state, TaskState.BLOCKED)
+        self.wait_for(task)
+
+    def test_answer_that_came_while_paused_is_checked_again(self):
+        """The screen may have changed while paused, so it checks again."""
+        cond = Answers(True, False, check_seconds=0.2)
+        task = self.player.play([jump_if_not(cond, 2), key_down("t"), key_down("z")])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.4)  # the first check (True) finished while paused
+        self.assertEqual(task.state, TaskState.PAUSED)
+        self.assertEqual(self.keys(), [])
+        self.player.resume()
+        self.wait_for(task)
+        self.assertEqual(cond.calls, 2)
+        self.assertEqual(self.keys(), ["z"])  # the second answer (False) decided
+
+    def test_resume_while_check_running_does_not_check_twice(self):
+        cond = Answers(True, check_seconds=0.3)
+        task = self.player.play([jump_if_not(cond, 2), key_down("t")])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.15)
+        self.player.resume()
+        self.wait_for(task)
+        self.assertEqual(cond.calls, 1)
+        self.assertEqual(self.keys(), ["t"])
+
+    def test_stop_during_check(self):
+        task = self.player.play([jump_if_not(Answers(True, check_seconds=0.3), 1),
+                                 key_down("a")])
+        self.sleep_until(0.1)
+        self.player.stop()
+        self.sleep_until(0.5)
+        self.assertEqual(task.state, TaskState.DONE)
+        self.assertEqual(self.keys(), [])
+
+    def test_late_answer_from_a_timed_out_wait_is_not_the_jumps_answer(self):
+        # The wait_until gives up at 0.1 s with its check (True, at 0.3 s) still
+        # running. The jump's own check says False at 0.6 s: it must go by that.
+        task = self.player.play([
+            wait_until(100, Answers(True, check_seconds=0.3)),
+            jump_if_not(Answers(False, check_seconds=0.5), 3),
+            key_down("met"),
+            key_down("end"),
+        ])
+        self.wait_for(task)
+        self.assertEqual(self.keys(), ["end"])
+
+    def test_waits_after_a_check_count_from_its_end(self):
+        task = self.player.play([jump_if_not(Answers(True, check_seconds=0.2), 3),
+                                 wait(100), key_down("a")])
+        self.wait_for(task)
+        self.assertAlmostEqual(self.ct.events[0][0], 0.3, delta=TOLERANCE)
+
+
 class TestShutdown(unittest.TestCase):
     def test_shutdown_during_long_wait_is_immediate(self):
         player = MacroPlayer()

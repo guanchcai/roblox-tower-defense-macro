@@ -11,7 +11,9 @@ input with a timestamp instead of sending it to the game. Tests then check
 what was pressed, in what order, and when. Timings are checked to within
 TOLERANCE seconds, since thread wake-ups are never exact.
 """
+import contextlib
 import inspect
+import io
 import time
 import unittest
 
@@ -170,7 +172,9 @@ class TestActions(PlayerTest):
     def test_commands_play_in_order(self):
         task = self.player.play([key_down("e"), click(1), key_up("e")])
         self.wait_for(task)
-        self.assertEqual(self.ct.names(), ["key_down", "move_mouse", "mouse_down", "key_up"])
+        # the macro ends with the mouse button still down: the player lets go of it
+        self.assertEqual(self.ct.names(),
+                         ["key_down", "move_mouse", "mouse_down", "key_up", "mouse_up"])
 
     def test_mouse_moves_before_press_and_release(self):
         task = self.player.play([click(5, 6), release(7, 8)])
@@ -278,7 +282,8 @@ class TestClickTarget(PlayerTest):
         task = self.player.play([wait_until(300, find), click_target(find), wait(50),
                                  click_target(find, PressType.UP), key_down("e")])
         self.wait_for(task)
-        self.assertEqual(self.ct.names(), ["key_down"])  # rest of the macro still plays
+        # rest of the macro still plays (and "e", left down at the end, is let go)
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])
 
     def test_each_play_clicks_where_it_found_this_time(self):
         find = FoundAfter(box(300, 200))
@@ -299,7 +304,7 @@ class TestStopIfUnmet(PlayerTest):
         task = self.player.play([key_down("a"), wait_until(400, FoundAfter(None), True),
                                  key_down("b")])
         self.wait_for(task)
-        self.assertEqual(self.ct.names(), ["key_down"])  # "b" never pressed
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])  # "b" never pressed; "a" let go
         self.assertEqual(task.error, "gave up after 0.4 s waiting for the Play button")
         self.assertIs(task.result, False)
         self.assertAlmostEqual(time.monotonic() - self.ct.start, 0.4, delta=TOLERANCE)
@@ -315,7 +320,9 @@ class TestStopIfUnmet(PlayerTest):
         find = FoundAfter(box(300, 200), seconds=0.2)
         task = self.player.play([wait_until(2000, find, True), click_target(find), key_down("b")])
         self.wait_for(task)
-        self.assertEqual(self.ct.names(), ["move_mouse", "mouse_down", "key_down"])
+        # the mouse and "b" are still down when it ends: let go of
+        self.assertEqual(self.ct.names(),
+                         ["move_mouse", "mouse_down", "key_down", "key_up", "mouse_up"])
         self.assertIsNone(task.error)
 
     def test_read_finishing_after_timeout_does_not_click(self):
@@ -345,7 +352,7 @@ class TestStopIfUnmet(PlayerTest):
         self.wait_for(failed)
         task = self.player.play([key_down("a")])
         self.wait_for(task)
-        self.assertEqual(self.ct.names(), ["key_down"])
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])  # "a" let go at the end
         self.assertIsNone(task.error)
 
 
@@ -692,6 +699,128 @@ class TestJump(PlayerTest):
                                  wait(100), key_down("a")])
         self.wait_for(task)
         self.assertAlmostEqual(self.ct.events[0][0], 0.3, delta=TOLERANCE)
+
+
+class KeyUpFails(MockController):
+    """key_up("a") raises, like pyautogui's fail-safe would."""
+
+    def key_up(self, key):
+        if key == "a":
+            raise RuntimeError("fail-safe")
+        super().key_up(key)
+
+
+class TestHeld(PlayerTest):
+    """Keys and the mouse button the macro holds down are let go of when it
+    pauses or stops, so they don't stay held in the game."""
+
+    def calls(self):
+        return [(name, args) for _, name, args in self.ct.events]
+
+    def test_stop_lets_go_of_a_key(self):
+        task = self.player.play([key_down("a"), wait(500), key_up("a")])
+        self.sleep_until(0.2)
+        self.player.stop()
+        self.sleep_until(0.7)
+        self.assertEqual(task.state, TaskState.DONE)
+        self.assertEqual(self.calls(), [("key_down", ("a",)), ("key_up", ("a",))])
+
+    def test_stop_lets_go_of_the_mouse(self):
+        task = self.player.play([click(5, 6), wait(500), release(5, 6)])
+        self.sleep_until(0.2)
+        self.player.stop()
+        self.sleep_until(0.7)
+        self.assertEqual(self.ct.names(), ["move_mouse", "mouse_down", "mouse_up"])
+
+    def test_several_keys_let_go_in_order(self):
+        self.player.play([key_down("a"), key_down("b"), wait(500)])
+        self.sleep_until(0.1)
+        self.player.stop()
+        self.sleep_until(0.3)
+        self.assertEqual(self.calls()[2:], [("key_up", ("a",)), ("key_up", ("b",))])
+
+    def test_keys_already_let_go_are_not_let_go_again(self):
+        self.player.play([key_down("a"), key_up("a"), key_down("b"), wait(500)])
+        self.sleep_until(0.1)
+        self.player.stop()
+        self.sleep_until(0.3)
+        self.assertEqual(self.calls(), [("key_down", ("a",)), ("key_up", ("a",)),
+                                        ("key_down", ("b",)), ("key_up", ("b",))])
+
+    def test_nothing_held_sends_nothing(self):
+        self.player.play([key_down("a"), key_up("a"), wait(500)])
+        self.sleep_until(0.1)
+        self.player.stop()
+        self.sleep_until(0.3)
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])
+
+    def test_pause_lets_go_and_resume_presses_again(self):
+        task = self.player.play([key_down("a"), wait(400), key_up("a")])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.3)
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])  # let go while paused
+        self.player.resume()
+        self.wait_for(task)
+        self.assertEqual(self.calls(), [("key_down", ("a",)), ("key_up", ("a",)),
+                                        ("key_down", ("a",)), ("key_up", ("a",))])
+        # held 0.1 s before the pause and the other 0.3 s after it
+        self.assertAlmostEqual(self.ct.events[-1][0], 0.6, delta=TOLERANCE)
+
+    def test_resume_presses_the_mouse_where_it_went_down(self):
+        task = self.player.play([click(5, 6), wait(400), release(5, 6)])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.sleep_until(0.2)
+        self.ct.pos = (99, 99)  # the user moved the mouse while paused
+        self.player.resume()
+        self.wait_for(task)
+        self.assertEqual(self.calls()[2:5], [("mouse_up", ((5, 6),)),
+                                             ("move_mouse", (5, 6)), ("mouse_down", ((5, 6),))])
+
+    def test_stop_while_paused_does_not_let_go_twice(self):
+        task = self.player.play([key_down("a"), wait(500)])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.player.stop()
+        self.sleep_until(0.3)
+        self.assertEqual(task.state, TaskState.DONE)
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])
+
+    def test_resume_after_stop_presses_nothing(self):
+        self.player.play([key_down("a"), wait(500)])
+        self.sleep_until(0.1)
+        self.player.pause()
+        self.player.stop()
+        self.player.resume()
+        self.sleep_until(0.3)
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])
+
+    def test_a_new_macro_lets_go_of_the_old_ones_keys(self):
+        self.player.play([key_down("a"), wait(500)])
+        self.sleep_until(0.1)
+        new = self.player.play([key_down("b"), key_up("b")])
+        self.wait_for(new)
+        self.assertEqual(self.calls(), [("key_down", ("a",)), ("key_up", ("a",)),
+                                        ("key_down", ("b",)), ("key_up", ("b",))])
+
+    def test_shutdown_lets_go(self):
+        self.player.play([key_down("a"), wait(2000)])
+        self.sleep_until(0.1)
+        self.player.shutdown()
+        self.assertEqual(self.ct.names(), ["key_down", "key_up"])
+
+    def test_failed_release_does_not_stop_the_others(self):
+        self.ct = KeyUpFails()
+        self.player.ct = self.ct
+        self.player.play([key_down("a"), key_down("b"), wait(500)])
+        self.sleep_until(0.1)
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.player.stop()
+            self.sleep_until(0.3)
+        self.assertIn("couldn't let go: key_up('a',)", printed.getvalue())
+        self.assertEqual(self.calls()[-1], ("key_up", ("b",)))
+        self.assertTrue(self.player.is_running())  # the scheduler didn't crash
 
 
 class TestShutdown(unittest.TestCase):

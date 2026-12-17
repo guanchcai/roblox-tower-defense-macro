@@ -48,6 +48,9 @@ class Task:
     checking: bool = False                  # a condition check is running on a worker
     check_id: int = 0                       # which check is the current one; older ones are ignored
     error: str | None = None                # why the macro stopped early, if it did
+    # What the macro is holding down, so pause / stop can let go of it
+    held_keys: dict = field(default_factory=dict)   # keys down, in order (a dict as an ordered set)
+    mouse_down_at: tuple | None = None              # where the mouse button went down, if it's down
 
 
 @dataclass(order=True)
@@ -167,6 +170,7 @@ class MacroPlayer():
             case Stop():
                 self._stop()
             case Shutdown():
+                self._stop()  # lets go of anything the macro is holding down
                 self._running = False
 
     def _add_timer(self, task, when, action):
@@ -203,6 +207,7 @@ class MacroPlayer():
         task.state = TaskState.RUNNING
         while task.state == TaskState.RUNNING:
             if task.pc == len(task.cmds):
+                self._release_held(task)  # a macro that ends holding a key down: let go
                 task.state = TaskState.DONE
                 break
 
@@ -229,7 +234,7 @@ class MacroPlayer():
         """Plays one command and returns the index of the next one to play."""
         match cmd.type:
             case CommandType.ACTION:
-                self._play_action(cmd.info)
+                self._play_action(task, cmd.info)
             case CommandType.WAIT:
                 self._wait(cmd.info)
             case CommandType.WAIT_UNTIL:
@@ -252,13 +257,15 @@ class MacroPlayer():
                              f"{len(task.cmds)} commands")
         return target
 
-    def _play_action(self, info: ActionCommand):
+    def _play_action(self, task: Task, info: ActionCommand):
         match info.input_type:
             case InputType.KEY:
                 if info.press_type == PressType.DOWN:
                     self.ct.key_down(info.key)
+                    task.held_keys[info.key] = True
                 else:
                     self.ct.key_up(info.key)
+                    task.held_keys.pop(info.key, None)
             case InputType.MOUSE:
                 if info.target is None:
                     x, y = info.x, info.y
@@ -269,8 +276,40 @@ class MacroPlayer():
                 self.ct.move_mouse(x, y)
                 if info.press_type == PressType.DOWN:
                     self.ct.mouse_down()
+                    task.mouse_down_at = (x, y)
                 else:
                     self.ct.mouse_up()
+                    task.mouse_down_at = None
+
+    def _release_held(self, task: Task, forget=True):
+        """Lets go of every key and the mouse button the macro is holding down.
+
+        With forget=False (pausing) it remembers them, for _press_held to
+        press again on resume. Each release is tried even if one fails (e.g.
+        pyautogui's fail-safe), so nothing is left held because of another.
+        """
+        for key in list(task.held_keys):
+            self._try(self.ct.key_up, key)
+        if task.mouse_down_at is not None:
+            self._try(self.ct.mouse_up)
+        if forget:
+            task.held_keys.clear()
+            task.mouse_down_at = None
+
+    def _press_held(self, task: Task):
+        """Presses again what _release_held let go of when pausing."""
+        for key in task.held_keys:
+            self.ct.key_down(key)
+        if task.mouse_down_at is not None:
+            self.ct.move_mouse(*task.mouse_down_at)  # the mouse may have moved while paused
+            self.ct.mouse_down()
+
+    @staticmethod
+    def _try(action, *args):
+        try:
+            action(*args)
+        except Exception as error:
+            print(f"couldn't let go: {action.__name__}{args}: {error!r}")
 
     def _wait(self, info: WaitCommand):
         """Sleeps for info.duration miliseconds"""
@@ -382,16 +421,16 @@ class MacroPlayer():
         self._cancel_timers(task)  # so the wait can't end while paused
         task.paused_from = task.state
         task.state = TaskState.PAUSED
-        # TODO: release any keys / mouse buttons the task is holding down, or they
-        # stay held in the game while paused. Track them in _play_action
-        # (e.g. a set on the Task) so _pause knows what to release.
+        # Let go while paused, or they stay held in the game (a character keeps
+        # walking); remember them to press again on resume
+        self._release_held(task, forget=False)
 
     def _resume(self):
         task = self.task
         if task is None or task.state != TaskState.PAUSED:
             return
 
-        # TODO: press down again the keys / mouse buttons released in _pause
+        self._press_held(task)
         if task.jump is not None:
             # Its answer, if it came while paused, was dropped (the screen may
             # have changed since): wait for the running check, or check again
@@ -425,6 +464,11 @@ class MacroPlayer():
             return
 
         self._cancel_timers(task)
+        if task.state != TaskState.PAUSED:
+            self._release_held(task)
+        else:
+            # already let go when it paused: just forget them
+            task.held_keys.clear()
+            task.mouse_down_at = None
         task.state = TaskState.DONE
         self.task = None
-        # TODO: release any keys / mouse buttons the task is holding down

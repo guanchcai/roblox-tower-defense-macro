@@ -17,7 +17,7 @@ import io
 import time
 import unittest
 
-from macroapp.macro.player import MacroPlayer, TaskState
+from macroapp.macro.player import MAX_CATCH_UP, MacroPlayer, TaskState
 from macroapp.input.controller import Controller
 from macroapp.macro.command import *  # noqa: F403
 from macroapp.vision.area import Area, AreaType
@@ -442,13 +442,34 @@ class SlowKeyDown(MockController):
 
 class TestDrift(PlayerTest):
     def test_many_waits_do_not_add_up(self):
-        """40 waits of 50 ms: each wake-up is a few ms late, but that mustn't build up."""
+        """40 waits of 50 ms: each wake-up is a few ms late, but that mustn't build up.
+
+        If the computer stalls the test for a moment, the player carries on from
+        then on purpose (MAX_CATCH_UP), shifting every later click. A stall shows
+        as one long gap between two clicks, so the schedule restarts from there.
+        Drift can't hide behind that: it makes every gap a little long, never one
+        gap very long, so it still builds up past TOLERANCE.
+        """
         cmds = []
         for i in range(1, 41):
             cmds += [wait(50), click(i)]
         task = self.player.play(cmds)
         self.wait_for(task)
-        self.assert_clicks([(0.05 * i, i) for i in range(1, 41)])
+
+        clicks = self.ct.clicks()
+        self.assertEqual([x for _, (x, _) in clicks], list(range(1, 41)))
+        stalls = 0
+        anchor_t, anchor_i = 0.0, 0  # the schedule: click i at anchor_t + 0.05 * (i - anchor_i)
+        previous = 0.0
+        for i, (t, _) in enumerate(clicks, start=1):
+            if t - previous > 0.05 + MAX_CATCH_UP:  # stalled: carried on from here
+                stalls += 1
+                anchor_t, anchor_i = t, i
+            expected = anchor_t + 0.05 * (i - anchor_i)
+            self.assertAlmostEqual(t, expected, delta=TOLERANCE,
+                                   msg=f"click {i} at {t:.2f}s, expected ~{expected:.2f}s")
+            previous = t
+        self.assertLessEqual(stalls, 2, "stalled too often to say anything about drift")
 
     def test_stall_does_not_shrink_next_wait(self):
         """After falling far behind, a tap's hold still lasts its full 50 ms."""

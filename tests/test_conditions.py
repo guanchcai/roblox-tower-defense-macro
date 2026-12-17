@@ -22,6 +22,7 @@ from macroapp.macro.loader import Macro
 from macroapp.vision.area import Area, AreaType
 from macroapp.macro.command import (CommandType, PressType,
                                 commands_from_dict, DEFAULT_FIND_MS, DEFAULT_HOLD_MS)
+from macroapp.macro.condition_registry import CONDITIONS
 from macroapp.macro.conditions import FindText, SEARCH_PADDING
 
 WINDOW = Area("Roblox", 1000, 100, 1920, 1080, AreaType.READABLE)
@@ -344,8 +345,8 @@ class TestButtonVisible(FindTextTest):
                 "screen": "lobby", "button": "play", **extra}
 
     def test_registered(self):
-        self.assertIs(waitCondition.CONDITIONS["button_visible"], FindText)
-        self.assertIn("always", waitCondition.CONDITIONS)
+        self.assertIs(CONDITIONS["button_visible"], FindText)
+        self.assertIn("always", CONDITIONS)
 
     def test_builds_find_text(self):
         [cmd] = commands_from_dict(self.entry(), "tower")

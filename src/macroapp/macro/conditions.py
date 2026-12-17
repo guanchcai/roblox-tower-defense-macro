@@ -172,22 +172,3 @@ class FindText(Condition):
             return (x - sx) ** 2 + (y - sy) ** 2
 
         return min(matches, key=distance)
-
-
-# Names a wait_until command in a macro file can use as its "condition".
-# Register new Condition classes here; each builds itself with from_entry.
-CONDITIONS = {
-    "always": Condition,           # met straight away
-    "button_visible": FindText,    # needs "screen" and "button"
-}
-
-
-def condition_from_entry(entry, game=None):
-    """Creates the Condition a wait_until entry names in "condition".
-
-    Raises ValueError if it's unknown or its settings are wrong.
-    """
-    name = entry["condition"]
-    if name not in CONDITIONS:
-        raise ValueError(f"unknown condition {name!r}, expected one of {list(CONDITIONS)}")
-    return CONDITIONS[name].from_entry(entry, game)

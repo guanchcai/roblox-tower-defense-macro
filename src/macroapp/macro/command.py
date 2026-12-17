@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from enum import Enum
 from macroapp.input.controller import is_valid_key
-from macroapp.macro.conditions import Condition, FindText, condition_from_entry
+from macroapp.macro.condition_registry import condition_from_entry
+from macroapp.macro.conditions import Condition, FindText
 
 class InputType(Enum):
     KEY = 0
@@ -60,7 +61,7 @@ class Command:
                                    "screen": "game_end", "button": "victory"}
             {"type": "run",        "macro": "lobby_to_dungeon"}
 
-        The conditions are listed in waitCondition.CONDITIONS. Some need `game`
+        The conditions are listed in condition_registry.CONDITIONS. Some need `game`
         (button_visible looks its button up in data/memory/<game>.json).
 
         "run" plays another macro file (path relative to the game's folder) in
@@ -107,6 +108,7 @@ class Command:
 
 
 DEFAULT_HOLD_MS = 50  # long enough for a game that checks input once per frame
+DEFAULT_GAP_MS = 50   # between keys typed by "type", so each is seen as its own press
 # How long click_text looks for its button before stopping the macro. Long
 # enough for a few reads of the whole window (2-3 s each) and for a screen
 # to finish loading after the last click.
@@ -116,12 +118,16 @@ DEFAULT_FIND_MS = 10000
 def commands_from_dict(entry, game=None):
     """Builds the Commands for one JSON object in a macro file.
 
-    Besides everything Command.from_dict accepts, three shortcuts expand into
+    Besides everything Command.from_dict accepts, these shortcuts expand into
     down -> wait `hold` ms -> up ("hold" is optional, default DEFAULT_HOLD_MS):
         {"type": "click",      "x": 100, "y": 200, "hold": 50}
         {"type": "tap",        "key": "e",         "hold": 50}
         {"type": "click_text", "screen": "lobby", "button": "play",
                                "hold": 50, "wait_duration": 10000}
+        {"type": "type",       "text": "Hello world!", "hold": 50, "gap": 50}
+
+    type taps each character in turn, waiting "gap" ms (default DEFAULT_GAP_MS)
+    after each one. Capital letters are typed with shift held down.
 
     click_text first waits until the button is on screen ("wait_duration" is
     optional, default DEFAULT_FIND_MS), then clicks the middle of where it was
@@ -132,6 +138,9 @@ def commands_from_dict(entry, game=None):
     """
     if not isinstance(entry, dict):
         raise ValueError(f"expected an object like {{\"type\": ...}}, got {entry!r}")
+
+    # Build the expanded commands through from_dict, so they get the same checks
+    hold = {"type": "wait", "duration": entry.get("hold", DEFAULT_HOLD_MS)}
 
     match entry.get("type"):
         case "click":
@@ -144,12 +153,35 @@ def commands_from_dict(entry, game=None):
             up = {"type": "key", "press": "up", **fields}
         case "click_text":
             return _click_text(entry, game)
+        case "type":
+            return _type(entry, hold)
         case _:
             return [Command.from_dict(entry, game)]
 
-    # Build the expanded commands through from_dict, so they get the same checks
-    hold = {"type": "wait", "duration": entry.get("hold", DEFAULT_HOLD_MS)}
     return [Command.from_dict(part) for part in (down, hold, up)]
+
+
+def _type(entry, hold):
+    """down -> hold -> up -> gap for each character of "text"."""
+    text = entry.get("text")
+    if not isinstance(text, str) or not text:
+        raise ValueError(f'"type" needs "text": the characters to type, not {text!r}')
+    gap = {"type": "wait", "duration": entry.get("gap", DEFAULT_GAP_MS)}
+
+    parts = []
+    for c in text:
+        # pyautogui has no key called "H": hold shift and tap "h" instead
+        shifted = c.isupper()
+        key = c.lower() if shifted else c
+        if shifted:
+            parts.append({"type": "key", "press": "down", "key": "shift"})
+        parts += [{"type": "key", "press": "down", "key": key}, hold,
+                  {"type": "key", "press": "up", "key": key}]
+        if shifted:
+            parts.append({"type": "key", "press": "up", "key": "shift"})
+        parts.append(gap)
+    # through from_dict, so every key and wait gets the usual checks
+    return [Command.from_dict(part) for part in parts]
 
 
 def _click_text(entry, game):

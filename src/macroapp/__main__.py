@@ -1,8 +1,8 @@
-"""Run with:  python src/macroapp"""
+"""Run with:  python -m macroapp"""
 import time
 
-from core.macro import Macro
-from core.macroPlayer import TaskState
+from macroapp.macro.loader import Macro
+from macroapp.macro.player import TaskState
 
 
 def main():

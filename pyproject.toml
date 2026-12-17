@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "macroapp"
+version = "0.1.0"
+description = "A macro for Roblox tower defense games"
+requires-python = ">=3.12"
+dependencies = [
+    "mss",
+    "numpy",
+    "pyautogui",
+    "pygetwindow",
+    "pynput",
+    "rapidocr",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

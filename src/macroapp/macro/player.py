@@ -38,6 +38,7 @@ class Task:
     state: TaskState = TaskState.READY
     wait: WaitUntil | None = None
     jump: JumpIfNot | None = None           # the jump_if_not whose check is running, if any
+    jump_at: int = 0                        # ...and where it is, which its offset counts from
     deadline: float | None = None
     clock: float = 0.0                      # when the macro should be now; waits count from here
     result: bool | None = None
@@ -234,7 +235,7 @@ class MacroPlayer():
             case CommandType.WAIT_UNTIL:
                 self._wait_cond(cmd.info)
             case CommandType.JUMP:
-                return self._checked_target(task, cmd.info.target)
+                return self._checked_target(task, task.pc, task.pc + cmd.info.offset)
             case CommandType.JUMP_IF_NOT:
                 # Carries on to the next command unless the check says otherwise:
                 # _on_jump_check_done moves pc to the target then
@@ -243,10 +244,11 @@ class MacroPlayer():
                 self._fail(task, f"command {task.pc}: can't play a {other} command")
         return task.pc + 1
 
-    def _checked_target(self, task: Task, target: int) -> int:
-        """`target` if it's a command of this macro (or its end), else stops the macro."""
+    def _checked_target(self, task: Task, at: int, target: int) -> int:
+        """`target` if it's a command of this macro (or its end), else stops the
+        macro. `at` is the jump's own index, for the message."""
         if not 0 <= target <= len(task.cmds):
-            self._fail(task, f"command {task.pc}: jump to {target}, but the macro has "
+            self._fail(task, f"command {at}: jump to {target}, but the macro has "
                              f"{len(task.cmds)} commands")
         return target
 
@@ -295,6 +297,7 @@ class MacroPlayer():
         """Checks the condition once, on a worker like wait_until's checks."""
         task.state = TaskState.BLOCKED
         task.jump = info
+        task.jump_at = task.pc
         task.deadline = None  # no time limit: it waits for its one check
         self._start_check(task)
 
@@ -346,7 +349,7 @@ class MacroPlayer():
             self._fail(task, f"couldn't check for {info.condition}: {error!r}")
             return
         if not result:
-            task.pc = self._checked_target(task, info.target)
+            task.pc = self._checked_target(task, task.jump_at, task.jump_at + info.offset)
             if task.state == TaskState.DONE:  # bad target: _fail stopped it
                 return
         task.clock = now()  # the check took an unpredictable time: later waits count from here

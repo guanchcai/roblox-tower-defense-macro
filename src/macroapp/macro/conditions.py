@@ -56,7 +56,7 @@ def _padded(area, window):
 class FindText(Condition):
     """Met once a button from data/memory/<game>.json is on screen. `found` is then
     the Area its text was read in, for the click that follows (see click_text
-    in macroCommand.commands_from_dict).
+    in command.commands_from_dict).
 
     Each check takes a new screenshot (the last click may have changed the
     screen) and looks in one place:

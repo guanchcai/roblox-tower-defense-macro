@@ -45,13 +45,16 @@ class WaitUntil(CommandInfo):
     # If the condition isn't met in time (or its check fails), stop the macro
     stop_if_unmet: bool = False
 
+# Jumps are made by the compiler, not written in macro files. `offset` counts
+# from the jump itself: +1 is the next command, -2 the one two before it.
 @dataclass(frozen=True)
 class Jump(CommandInfo):
-    target: int
+    offset: int
 
 @dataclass(frozen=True)
 class JumpIfNot(CommandInfo):
-    target: int
+    """Jumps by `offset` if the condition isn't met, else carries on."""
+    offset: int
     condition: Condition
 
 @dataclass(frozen=True)

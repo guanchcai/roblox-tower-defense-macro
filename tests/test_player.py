@@ -523,12 +523,12 @@ class Answers(Condition):
         return "the answer"
 
 
-def jump(target):
-    return Command(CommandType.JUMP, Jump(target))
+def jump(offset):
+    return Command(CommandType.JUMP, Jump(offset))
 
 
-def jump_if_not(condition, target):
-    return Command(CommandType.JUMP_IF_NOT, JumpIfNot(target, condition))
+def jump_if_not(condition, offset):
+    return Command(CommandType.JUMP_IF_NOT, JumpIfNot(offset, condition))
 
 
 class TestJump(PlayerTest):
@@ -536,19 +536,19 @@ class TestJump(PlayerTest):
         return [args[0] for _, name, args in self.ct.events if name == "key_down"]
 
     def test_forward_jump_skips(self):
-        task = self.player.play([key_down("a"), jump(3), key_down("b"), key_down("c")])
+        task = self.player.play([key_down("a"), jump(2), key_down("b"), key_down("c")])
         self.wait_for(task)
         self.assertEqual(self.keys(), ["a", "c"])
 
     def test_jump_to_the_end_finishes(self):
-        task = self.player.play([key_down("a"), jump(3), key_down("b")])
+        task = self.player.play([key_down("a"), jump(2), key_down("b")])
         self.wait_for(task)
         self.assertEqual(self.keys(), ["a"])
         self.assertIsNone(task.error)
 
     def if_else(self, condition):
         # if condition: press "t" else: press "e"; then press "z"
-        return [jump_if_not(condition, 3), key_down("t"), jump(4), key_down("e"), key_down("z")]
+        return [jump_if_not(condition, 3), key_down("t"), jump(2), key_down("e"), key_down("z")]
 
     def test_if_met_runs_then(self):
         task = self.player.play(self.if_else(Answers(True)))
@@ -563,21 +563,21 @@ class TestJump(PlayerTest):
     def test_loop_checks_every_pass(self):
         # while condition: press "a"
         cond = Answers(True, True, True, False)
-        task = self.player.play([jump_if_not(cond, 3), key_down("a"), jump(0), key_down("z")])
+        task = self.player.play([jump_if_not(cond, 3), key_down("a"), jump(-2), key_down("z")])
         self.wait_for(task)
         self.assertEqual(self.keys(), ["a", "a", "a", "z"])
         self.assertEqual(cond.calls, 4)
 
     def test_waits_inside_a_loop_keep_time(self):
         cond = Answers(True, True, False)
-        task = self.player.play([jump_if_not(cond, 4), key_down("a"), wait(200), jump(0)])
+        task = self.player.play([jump_if_not(cond, 4), key_down("a"), wait(200), jump(-3)])
         self.wait_for(task)
         times = [t for t, name, _ in self.ct.events if name == "key_down"]
         self.assertAlmostEqual(times[1] - times[0], 0.2, delta=TOLERANCE)
 
     def test_tight_loop_still_stops(self):
         """No waits in the loop: without yielding, stop would never be read."""
-        task = self.player.play([key_down("a"), key_up("a"), jump(0)])
+        task = self.player.play([key_down("a"), key_up("a"), jump(-2)])
         self.sleep_until(0.2)
         self.player.stop()
         self.wait_for(task, timeout=1)
@@ -593,7 +593,7 @@ class TestJump(PlayerTest):
         self.wait_for(task, timeout=1)
 
     def test_tight_loop_pauses_and_resumes(self):
-        task = self.player.play([key_down("a"), key_up("a"), jump(0)])
+        task = self.player.play([key_down("a"), key_up("a"), jump(-2)])
         self.sleep_until(0.1)
         self.player.pause()
         self.wait_for(task, TaskState.PAUSED, timeout=1)
@@ -613,20 +613,21 @@ class TestJump(PlayerTest):
         self.assertIn("screen read failed", task.error)
 
     def test_bad_target_stops_and_says_why(self):
-        for target in (5, -1):
-            with self.subTest(target=target):
+        for offset in (4, -2):
+            target = 1 + offset
+            with self.subTest(offset=offset):
                 self.ct.events.clear()
-                task = self.player.play([key_down("a"), jump(target), key_down("b")])
+                task = self.player.play([key_down("a"), jump(offset), key_down("b")])
                 self.wait_for(task)
                 self.assertEqual(self.keys(), ["a"])
                 self.assertEqual(task.error,
                                  f"command 1: jump to {target}, but the macro has 3 commands")
 
     def test_bad_target_after_check_stops(self):
-        task = self.player.play([jump_if_not(Answers(False), 9), key_down("a")])
+        task = self.player.play([key_down("a"), jump_if_not(Answers(False), 8), key_down("b")])
         self.wait_for(task)
-        self.assertEqual(self.keys(), [])
-        self.assertIn("jump to 9", task.error)
+        self.assertEqual(self.keys(), ["a"])
+        self.assertEqual(task.error, "command 1: jump to 9, but the macro has 3 commands")
 
     def test_unknown_command_stops_and_says_why(self):
         task = self.player.play([key_down("a"), Command(CommandType.NONE, None), key_down("b")])
@@ -679,7 +680,7 @@ class TestJump(PlayerTest):
         # running. The jump's own check says False at 0.6 s: it must go by that.
         task = self.player.play([
             wait_until(100, Answers(True, check_seconds=0.3)),
-            jump_if_not(Answers(False, check_seconds=0.5), 3),
+            jump_if_not(Answers(False, check_seconds=0.5), 2),
             key_down("met"),
             key_down("end"),
         ])

@@ -54,10 +54,10 @@ class TestUI:
         self.root = tk.Tk()
         self.root.title("Macro test")
         self.root.attributes("-topmost", True)  # stay visible over the game
-        # NOTE: test-only problem. Screen reading sees whatever is on screen, this
-        # window included: if it overlaps the Roblox window, "Play" on its own
-        # Play button gets found and clicked. Keep it off the game while testing.
-        # The real app won't have this: Roblox will be in front, the app behind it.
+        # NOTE: test-only problem. Reading only sees Roblox (it asks the Roblox
+        # window for its picture), but clicks land on whatever is on top: if this
+        # window covers a button, the click hits this window instead. Keep it off
+        # the game while testing. The real app won't be on top of Roblox.
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 

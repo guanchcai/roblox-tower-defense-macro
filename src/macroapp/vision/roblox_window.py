@@ -1,32 +1,86 @@
 import ctypes
 from ctypes import wintypes   # Windows struct types: RECT, POINT
+import numpy as np
 import pygetwindow            # finding windows by title (already installed with pyautogui)
 from macroapp.vision.area import Area, AreaType
 ROBLOX_NAME = "Roblox"
 
 ctypes.windll.user32.SetProcessDPIAware()
 
+def _roblox_hwnd():
+    """The Roblox window's handle, or None if it isn't open or is minimised
+    (a minimised window has no usable size, and isn't drawn)."""
+    for window in pygetwindow.getWindowsWithTitle(ROBLOX_NAME):
+        if window.title == ROBLOX_NAME and not window.isMinimized:
+            return window._hWnd
+    return None
+
+
+def _client_area(hwnd):
+    """The inside of a window (no title bar or borders), in screen coordinates."""
+    rect = wintypes.RECT()
+    ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rect))
+    corner = wintypes.POINT(0, 0)
+    ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(corner))
+    return Area(ROBLOX_NAME, corner.x, corner.y, rect.right, rect.bottom, AreaType.READABLE)
+
+
 def get_roblox_area():
     """ Returns the area of a roblox window, or none if nothing is found """
-    windows = pygetwindow.getWindowsWithTitle(ROBLOX_NAME)
+    hwnd = _roblox_hwnd()
+    return None if hwnd is None else _client_area(hwnd)
 
-    for window in windows:
-        if window.title != ROBLOX_NAME:
-            continue
-        if window.isMinimized:
-            # a minimised window has no usable size
-            continue
 
-        hwnd = window._hWnd
-        rect = wintypes.RECT()
-        ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rect))
+PW_CLIENTONLY = 1           # PrintWindow: just the inside, no title bar
+PW_RENDERFULLCONTENT = 2    # PrintWindow: works for games drawn with DirectX
 
-        corner = wintypes.POINT(0, 0)
-        ctypes.windll.user32.ClientToScreen(hwnd, ctypes.byref(corner))
-        return Area(ROBLOX_NAME, corner.x, corner.y, rect.right, rect.bottom, AreaType.READABLE)
 
-    # Not found
-    return None
+class _BitmapHeader(ctypes.Structure):  # Windows' BITMAPINFOHEADER
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD)]
+
+
+def capture_roblox():
+    """A picture of the inside of the Roblox window, asked from the window
+    itself rather than read off the screen, so it works while other windows
+    cover Roblox (not while it's minimised: Windows doesn't draw it then).
+
+    Returns (area, image): the window's area in screen coordinates and a BGR
+    numpy array the same size. None if Roblox isn't open or Windows refused.
+    Takes about 50-100 ms for a full-screen window.
+    """
+    hwnd = _roblox_hwnd()
+    if hwnd is None:
+        return None
+    area = _client_area(hwnd)
+    if area.w <= 0 or area.h <= 0:
+        return None
+
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    window_dc = user32.GetDC(hwnd)
+    memory_dc = gdi32.CreateCompatibleDC(window_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(window_dc, area.w, area.h)
+    try:
+        gdi32.SelectObject(memory_dc, bitmap)
+        if not user32.PrintWindow(hwnd, memory_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT):
+            return None
+        # 32 bits a pixel; a negative height means the top row comes first
+        header = _BitmapHeader(ctypes.sizeof(_BitmapHeader), area.w, -area.h, 1, 32,
+                               0, 0, 0, 0, 0, 0)
+        pixels = ctypes.create_string_buffer(area.w * area.h * 4)
+        if not gdi32.GetDIBits(memory_dc, bitmap, 0, area.h, pixels, ctypes.byref(header), 0):
+            return None
+    finally:
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory_dc)
+        user32.ReleaseDC(hwnd, window_dc)
+    image = np.frombuffer(pixels, np.uint8).reshape(area.h, area.w, 4)[:, :, :3]
+    return area, image.copy()  # drop the unused 4th byte; copy so it's writable
+
 
 SW_RESTORE = 9          # ShowWindow: un-minimise
 VK_MENU = 0x12          # the Alt key

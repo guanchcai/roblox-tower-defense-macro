@@ -1,4 +1,4 @@
-"""Tests for focus_roblox, with pygetwindow and Windows faked.
+"""Tests for focus_roblox and capture_roblox, with pygetwindow and Windows faked.
 
 Run with:
     python tests/test_roblox_window.py
@@ -12,7 +12,8 @@ from unittest import mock
 
 if sys.platform == "win32":
     import macroapp.vision.roblox_window as robloxWindow
-    from macroapp.vision.roblox_window import KEYEVENTF_KEYUP, SW_RESTORE, VK_MENU, focus_roblox
+    from macroapp.vision.roblox_window import (KEYEVENTF_KEYUP, SW_RESTORE, VK_MENU,
+                                                capture_roblox, focus_roblox)
 
 
 @unittest.skipUnless(sys.platform == "win32", "the window finder is Windows only")
@@ -63,6 +64,43 @@ class TestFocusRoblox(unittest.TestCase):
     def test_windows_refuses(self):
         result, _ = self.focus([SimpleNamespace(title="Roblox", _hWnd=42)], comes_to_front=False)
         self.assertFalse(result)
+
+
+@unittest.skipUnless(sys.platform == "win32", "the window finder is Windows only")
+class TestCaptureRoblox(unittest.TestCase):
+    def capture(self, windows, prints=True):
+        """capture_roblox with these windows; returns (result, user32, gdi32)."""
+        user32, gdi32 = mock.Mock(), mock.Mock()
+        user32.PrintWindow.return_value = prints
+        with mock.patch.object(robloxWindow.pygetwindow, "getWindowsWithTitle",
+                               return_value=windows), \
+                mock.patch.object(robloxWindow, "_client_area",
+                                  return_value=SimpleNamespace(w=4, h=3)), \
+                mock.patch.object(robloxWindow.ctypes, "windll",
+                                  SimpleNamespace(user32=user32, gdi32=gdi32)):
+            return capture_roblox(), user32, gdi32
+
+    def test_picture_is_the_window_size(self):
+        (area, image), user32, _ = self.capture([SimpleNamespace(title="Roblox", _hWnd=42,
+                                                                 isMinimized=False)])
+        self.assertEqual(image.shape, (3, 4, 3))
+        self.assertEqual(user32.PrintWindow.call_args[0][0], 42)
+
+    def test_not_open_or_minimised(self):
+        for windows in ([], [SimpleNamespace(title="Roblox", _hWnd=42, isMinimized=True)],
+                        [SimpleNamespace(title="Roblox Studio", _hWnd=1, isMinimized=False)]):
+            with self.subTest(windows=windows):
+                result, user32, _ = self.capture(windows)
+                self.assertIsNone(result)
+                user32.GetDC.assert_not_called()
+
+    def test_refused_still_frees_what_it_made(self):
+        result, user32, gdi32 = self.capture(
+            [SimpleNamespace(title="Roblox", _hWnd=42, isMinimized=False)], prints=False)
+        self.assertIsNone(result)
+        gdi32.DeleteObject.assert_called_once()
+        gdi32.DeleteDC.assert_called_once()
+        user32.ReleaseDC.assert_called_once()
 
 
 if __name__ == "__main__":

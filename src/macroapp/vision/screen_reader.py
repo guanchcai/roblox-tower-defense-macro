@@ -7,6 +7,7 @@ from rapidocr.ch_ppocr_rec.typings import TextRecInput
 from rapidocr.utils.process_img import get_rotate_crop_image
 
 from macroapp.vision.area import Area, AreaType
+from macroapp.vision.roblox_window import capture_roblox
 
 # RapidOCR's default enlarges every image until its short side is 736 px before
 # looking for text, so reading a small saved spot cost as much as a whole
@@ -34,7 +35,18 @@ class ScreenReader:
         self.sct = mss.MSS()
 
     def capture(self, x, y, w, h):
-        """Screenshot a region of the screen as a BGR numpy array."""
+        """A picture of a region of the screen as a BGR numpy array.
+
+        Inside the Roblox window it's taken from Roblox itself, so the macro
+        can read Roblox while other windows are in front of it; anywhere else
+        (or if that fails) it's a plain screenshot.
+        """
+        roblox = capture_roblox()
+        if roblox is not None:
+            window, image = roblox
+            left, top = x - window.x, y - window.y
+            if left >= 0 and top >= 0 and left + w <= window.w and top + h <= window.h:
+                return image[top:top + h, left:left + w]
         shot = self.sct.grab({"left": x, "top": y, "width": w, "height": h})
         return np.array(shot)[:, :, :3]  # drop the alpha channel
 

@@ -1,4 +1,5 @@
-"""Unit tests for ScreenReader's logic, with RapidOCR and mss faked.
+"""Unit tests for ScreenReader's logic, with RapidOCR, mss and the Roblox
+window faked.
 
 Run with:
     python tests/test_screen_reader.py
@@ -13,6 +14,7 @@ from unittest import mock
 import numpy as np
 
 import macroapp.vision.screen_reader as screenReader
+from macroapp.vision.area import Area, AreaType
 from macroapp.vision.screen_reader import OCR_PARAMS, ScreenReader
 
 
@@ -100,6 +102,46 @@ class TestBiggestFirst(unittest.TestCase):
             got = list(reader.read_biggest_first(5, 6, 400, 300))
         capture.assert_called_once_with(5, 6, 400, 300)
         self.assertEqual(got[0].x, 105)
+
+
+class TestCapture(unittest.TestCase):
+    """Inside Roblox, capture crops the picture asked from the window itself;
+    anywhere else it falls back to a screenshot."""
+
+    WINDOW = Area("Roblox", 100, 50, 400, 300, AreaType.READABLE)
+
+    def capture(self, x, y, w, h, roblox="window"):
+        picture = np.arange(300 * 400 * 3, dtype=np.uint32).reshape(300, 400, 3)
+        if roblox == "window":
+            roblox = (self.WINDOW, picture)
+        reader = ScreenReader.__new__(ScreenReader)
+        reader.sct = mock.Mock()
+        reader.sct.grab.return_value = np.full((h, w, 4), 7, dtype=np.uint8)
+        with mock.patch.object(screenReader, "capture_roblox", return_value=roblox):
+            return reader.capture(x, y, w, h), picture, reader.sct.grab
+
+    def test_inside_roblox_crops_the_window_picture(self):
+        got, picture, grab = self.capture(110, 70, 50, 40)
+        np.testing.assert_array_equal(got, picture[20:60, 10:60])
+        grab.assert_not_called()
+
+    def test_whole_window(self):
+        got, picture, grab = self.capture(100, 50, 400, 300)
+        np.testing.assert_array_equal(got, picture)
+        grab.assert_not_called()
+
+    def test_partly_outside_roblox_is_a_screenshot(self):
+        for region in [(90, 70, 50, 40), (110, 40, 50, 40), (460, 70, 50, 40), (110, 320, 50, 40)]:
+            with self.subTest(region=region):
+                got, _, grab = self.capture(*region)
+                grab.assert_called_once()
+                self.assertEqual(got.shape, (40, 50, 3))
+                self.assertTrue((got == 7).all())
+
+    def test_no_roblox_is_a_screenshot(self):
+        got, _, grab = self.capture(110, 70, 50, 40, roblox=None)
+        grab.assert_called_once_with({"left": 110, "top": 70, "width": 50, "height": 40})
+        self.assertTrue((got == 7).all())
 
 
 class TestEngineSettings(unittest.TestCase):

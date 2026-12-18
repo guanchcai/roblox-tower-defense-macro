@@ -1,0 +1,402 @@
+// The editor page: opens a game's macro files as blocks and saves them back
+// through the API in ui/editor_server.py. Saving also checks the file with
+// the real compiler; if something's wrong, the block at fault gets a warning.
+// The button, area and screen menus' "New..." and "Forget..." entries change
+// the game's memory through the same API (game.actions below).
+const {macroToState, stateToMacro, statementInput} = MacroConvert;
+
+const game = {buttons: [], readables: [], macros: [], screens: []};  // the dropdowns' choices (see blocks.js)
+const workspace = Blockly.inject("blocks", {
+  theme: defineMacroBlocks(Blockly, game),
+  toolbox: TOOLBOX,
+  renderer: "macro",
+  media: "https://unpkg.com/blockly@12.5.1/media/",
+  trashcan: true,
+  zoom: {controls: true, wheel: true, startScale: 0.75},
+});
+
+const $ = id => document.getElementById(id);
+let open = null;       // {game, name} of the macro being edited
+let changed = false;   // edited since it was opened or saved
+let warned = null;     // the block showing the last save's error
+
+relabelOnMove(workspace);
+workspace.addChangeListener(event => {
+  if (!event.isUiEvent) changed = true;
+});
+window.addEventListener("beforeunload", event => {
+  if (changed) event.preventDefault();
+});
+
+function show(text, isError = false) {
+  $("status").textContent = text;
+  $("status").className = isError ? "error" : "";
+}
+
+async function api(path, params, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+  };
+  const response = await fetch(`${path}?${new URLSearchParams(params)}`, options);
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer;
+}
+
+function fill(select, names, chosen) {
+  select.replaceChildren(...names.map(name => new Option(name, name, false, name === chosen)));
+}
+
+function okToLeave() {
+  return !changed || confirm("This macro has unsaved changes. Throw them away?");
+}
+
+async function openGame(name, macro) {
+  const info = await api("/api/game", {game: name});
+  Object.assign(game, info, {macros: [...info.macros], screens: []});
+  showWindowSize().catch(() => {});
+  fill($("macro"), info.macros, macro);
+  if (info.macros.length) {
+    await openMacro(name, macro || info.macros[0]);
+  } else {
+    workspace.clear();
+    open = null;
+    show(`${name} has no macros yet: make one with "New macro"`);
+  }
+}
+
+async function openMacro(gameName, name) {
+  const entries = await api("/api/macro", {game: gameName, name});
+  Blockly.Events.disable();  // loading isn't an edit
+  try {
+    workspace.clear();
+    Blockly.serialization.workspaces.load(macroToState(entries, game), workspace);
+  } finally {
+    Blockly.Events.enable();
+  }
+  workspace.clearUndo();
+  open = {game: gameName, name};
+  changed = false;
+  warned = null;
+  show(`Opened ${name}`);
+}
+
+async function save() {
+  if (!open) return;
+  const {entries, loose} = stateToMacro(Blockly.serialization.workspaces.save(workspace));
+  if (warned) warned.setWarningText(null);
+  warned = null;
+  show("Saving and checking...");
+  const result = await api("/api/macro", open, entries);
+  changed = false;
+  const unattached = loose ? `\n${loose} stack(s) not under "when macro plays" weren't saved.` : "";
+  if (result.error) {
+    show(`Saved, but it won't play: ${result.error}${unattached}`, true);
+    pointAt(result.error);
+  } else {
+    show(`Saved ${open.name} (${result.commands} commands).${unattached}`);
+  }
+}
+
+// Errors say where they are like "main, command 3.then[0]: ...": the
+// first entry of the "then" of the fourth one. Puts a warning on that block.
+function pointAt(error) {
+  const prefix = `${open.name}, command `;
+  if (!error.startsWith(prefix)) return;
+  const where = error.slice(prefix.length).split(/[\s:]/)[0];  // "3.then[0]"
+  const start = workspace.getTopBlocks().find(block => block.type === "m_start");
+  let block = start && start.getNextBlock();
+  for (const [, first, key, index] of where.matchAll(/^(\d+)|\.(\w+)\[(\d+)\]/g)) {
+    if (key) {
+      const input = block && statementInput(block.type, key);
+      block = input && block.getInputTargetBlock(input);
+    }
+    for (let i = Number(first ?? index); block && i > 0; i--) block = block.getNextBlock();
+  }
+  if (!block) return;
+  block.setWarningText(error);
+  block.select();
+  workspace.centerOnBlock(block.id);
+  warned = block;
+}
+
+// ------------------------------------------------ buttons, areas and screens
+
+const NOUN = {button: "button", readable: "area"};
+
+game.actions = {
+  // Asks for a new button or area and saves it; answers its "screen/name"
+  async newItem(kind, screen) {
+    screen = screen || ask(`Which screen is the new ${NOUN[kind]} on? (e.g. lobby)`);
+    if (!screen) return null;
+    const name = ask(`Name of the new ${NOUN[kind]} on ${screen} (e.g. ${kind === "button" ? "play" : "coins"}):`);
+    if (!name) return null;
+    if (kind === "button") {
+      const text = ask("The text on the button, as the game shows it:", name.replace(/_/g, " "));
+      if (!text) return null;
+      await api("/api/button", {game: open.game}, {screen, name, text});
+    } else {
+      await toMacroSize();  // areas are saved per window size: draw it at the macro's
+      const box = await pickBox(name);
+      if (!box) return null;
+      await api("/api/readable", {game: open.game}, {screen, name, ...box});
+    }
+    const list = kind === "button" ? game.buttons : game.readables;
+    if (!list.some(([s, n]) => s === screen && n === name)) list.push([screen, name]);
+    show(`Saved the ${NOUN[kind]} ${name} on ${screen}`);
+    return `${screen}/${name}`;
+  },
+
+  async forget(kind, value) {
+    const [screen, name] = value.split("/");
+    const field = kind === "button" ? "BUTTON" : "AREA";
+    const uses = workspace.getAllBlocks(false).filter(block => block.getFieldValue(field) === value).length;
+    const warning = uses > 1 ? `\n${uses} blocks use it: they'll stop working until you pick another.` : "";
+    if (!confirm(`Forget the ${NOUN[kind]} ${name} on ${screen}?${warning}`)) return null;
+    await api("/api/forget", {game: open.game}, {kind, screen, name});
+    const list = kind === "button" ? game.buttons : game.readables;
+    const at = list.findIndex(([s, n]) => s === screen && n === name);
+    if (at >= 0) list.splice(at, 1);
+    show(`Forgot the ${NOUN[kind]} ${name} on ${screen}`);
+    return null;
+  },
+
+  // A screen only exists through its buttons and areas, so a new one is
+  // just remembered here until something is saved on it
+  newScreen() {
+    const name = ask("Name of the new screen (e.g. game_end):");
+    if (name && !game.screens.includes(name)) game.screens.push(name);
+    return name;
+  },
+
+  report(error) {
+    show(error.message, true);
+  },
+};
+
+// prompt(), trimmed; null if cancelled, empty, or with a "/" (it separates screen and name)
+function ask(question, answer = "") {
+  const reply = (prompt(question, answer) || "").trim();
+  if (reply.includes("/")) {
+    show('Names can\'t have a "/" in them', true);
+    return null;
+  }
+  return reply || null;
+}
+
+// Shows a picture of Roblox and lets a box be dragged on it. Answers the box
+// in the window's own pixels, with the window's size, or null if cancelled
+function pickBox(name) {
+  const image = $("pickImage"), box = $("box");
+  let size = null, start = null, picked = null;
+
+  async function takePicture() {
+    const shot = await api("/api/capture", {});
+    size = {width: shot.width, height: shot.height};
+    image.src = `data:image/png;base64,${shot.image}`;
+    box.hidden = true;
+    picked = null;
+    $("pickSave").disabled = true;
+  }
+
+  // From a mouse event to the picture's own pixels
+  function pixel(event) {
+    const rect = image.getBoundingClientRect();
+    const scale = size.width / rect.width;
+    return {x: Math.max(0, Math.min(size.width, (event.clientX - rect.left) * scale)),
+            y: Math.max(0, Math.min(size.height, (event.clientY - rect.top) * scale))};
+  }
+
+  function drawBox(a, b) {
+    const rect = image.getBoundingClientRect();
+    const scale = rect.width / size.width;
+    picked = {x: Math.round(Math.min(a.x, b.x)), y: Math.round(Math.min(a.y, b.y)),
+              w: Math.round(Math.abs(a.x - b.x)), h: Math.round(Math.abs(a.y - b.y))};
+    Object.assign(box.style, {left: `${picked.x * scale}px`, top: `${picked.y * scale}px`,
+                              width: `${picked.w * scale}px`, height: `${picked.h * scale}px`});
+    box.hidden = false;
+    $("pickSave").disabled = picked.w < 3 || picked.h < 3;
+  }
+
+  return new Promise((resolve, reject) => {
+    $("pickName").textContent = name;
+    const finish = answer => {
+      $("picker").hidden = true;
+      image.onmousedown = image.onmousemove = window.onmouseup = null;
+      $("pickAgain").onclick = $("pickCancel").onclick = $("pickSave").onclick = null;
+      resolve(answer);
+    };
+    image.onmousedown = event => { start = pixel(event); drawBox(start, start); };
+    image.onmousemove = event => { if (start) drawBox(start, pixel(event)); };
+    window.onmouseup = () => { start = null; };
+    $("pickAgain").onclick = () => takePicture().catch(error => show(error.message, true));
+    $("pickCancel").onclick = () => finish(null);
+    $("pickSave").onclick = () => finish({...picked, ...size});
+    takePicture().then(() => { $("picker").hidden = false; }, reject);
+  });
+}
+
+// ------------------------------------------------ window size and saved spots
+
+const shown = size => size.replace("x", "×");
+
+// Spots are saved per window size, so a macro only finds them while Roblox
+// is the size they were saved at. "The macro's size" is the size with the
+// most spots saved, or null if nothing is saved yet
+async function macroSize() {
+  const saved = await api("/api/spots", {game: $("game").value});
+  const counts = {};
+  for (const kind of ["positions", "readables"]) {
+    for (const [size, screens] of Object.entries(saved[kind])) {
+      for (const names of Object.values(screens)) counts[size] = (counts[size] || 0) + Object.keys(names).length;
+    }
+  }
+  const sizes = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  return sizes.length ? sizes[0] : null;
+}
+
+// Shows Roblox's size, and offers to resize it if it isn't the macro's
+async function showWindowSize() {
+  if (!$("game").value) return;
+  const [win, wanted] = await Promise.all([api("/api/window", {}), macroSize()]);
+  const label = $("window"), button = $("resize");
+  label.className = "";
+  button.hidden = true;
+  if (!win.width) return (label.textContent = "Roblox isn't open");
+  const size = `${win.width}x${win.height}`;
+  label.textContent = `Roblox is ${shown(size)}`;
+  if (wanted && wanted !== size) {
+    label.textContent += `, but the macro's spots are saved at ${shown(wanted)}`;
+    label.className = "warning";
+    button.textContent = `Make Roblox ${shown(wanted)}`;
+    button.hidden = false;
+  }
+}
+
+// Resizes Roblox to the macro's size if it isn't already. Throws if Roblox
+// won't go to that size
+async function toMacroSize() {
+  const [win, wanted] = await Promise.all([api("/api/window", {}), macroSize()]);
+  if (!wanted || !win.width || wanted === `${win.width}x${win.height}`) return;
+  show(`Resizing Roblox to ${shown(wanted)}...`);
+  const [width, height] = wanted.split("x").map(Number);
+  const now = await api("/api/resize", {}, {width, height});
+  await showWindowSize();
+  if (now.width !== width || now.height !== height) {
+    throw new Error(`Roblox wouldn't go to ${shown(wanted)} (it's ${now.width}×${now.height}). ` +
+                    "If it's full screen, press F11 in Roblox to leave full screen, then try again.");
+  }
+  show(`Roblox is now ${shown(wanted)}`);
+}
+
+// Shows where the game's buttons were last found and where its areas are
+// read, drawn on a picture of Roblox when it's the size they were saved at
+async function showSpots() {
+  const gameName = $("game").value;
+  const saved = await api("/api/spots", {game: gameName});
+  let picture = null;  // {image, width, height}, if Roblox could be seen
+  const takePicture = async () => {
+    picture = await api("/api/capture", {}).catch(() => null);
+  };
+  await takePicture();
+
+  const now = picture && `${picture.width}x${picture.height}`;
+  const sizes = [...new Set([...Object.keys(saved.positions), ...Object.keys(saved.readables)])];
+  if (now && !sizes.includes(now)) sizes.unshift(now);
+  if (!sizes.length) return show("Nothing is saved for this game yet: no spots to show");
+  $("viewSize").replaceChildren(...sizes.map(size =>
+    new Option(size === now ? `${shown(size)} (Roblox now)` : shown(size), size, false, size === (now || sizes[0]))));
+  const screens = new Set();
+  for (const kind of ["positions", "readables"]) {
+    Object.values(saved[kind]).forEach(perScreen => Object.keys(perScreen).forEach(s => screens.add(s)));
+  }
+  $("viewScreen").replaceChildren(new Option("all", ""), ...[...screens].sort().map(s => new Option(s, s)));
+
+  function draw() {
+    const size = $("viewSize").value, only = $("viewScreen").value;
+    const [width, height] = size.split("x").map(Number);
+    const scale = Math.min(innerWidth * 0.9 / width, innerHeight * 0.72 / height, 1);
+    const stage = $("stage");
+    Object.assign(stage.style, {width: `${width * scale}px`, height: `${height * scale}px`});
+    stage.replaceChildren();
+
+    let note = "";
+    if (picture && size === `${picture.width}x${picture.height}`) {
+      stage.append(Object.assign(new Image(), {src: `data:image/png;base64,${picture.image}`}));
+    } else {
+      note = picture ? `Roblox is ${shown(`${picture.width}x${picture.height}`)} now, so there's no picture ` +
+                       `at this size: the spots are drawn on grey.`
+                     : "Couldn't see Roblox: the spots are drawn on grey.";
+    }
+    let count = 0;
+    for (const [kind, cls] of [["positions", "button"], ["readables", "readable"]]) {
+      for (const [screen, names] of Object.entries(saved[kind][size] || {})) {
+        if (only && screen !== only) continue;
+        for (const [name, box] of Object.entries(names)) {
+          const spot = document.createElement("div");
+          spot.className = `spot ${cls}${box.y * scale < 18 ? " low" : ""}`;
+          Object.assign(spot.style, {left: `${box.x * scale}px`, top: `${box.y * scale}px`,
+                                     width: `${box.w * scale}px`, height: `${box.h * scale}px`});
+          const label = document.createElement("span");
+          label.textContent = only ? name : `${name} (${screen})`;
+          spot.append(label);
+          spot.title = `${cls === "button" ? "button" : "area"} ${name} on ${screen}: ` +
+                       `x ${box.x}, y ${box.y}, ${box.w}×${box.h}`;
+          stage.append(spot);
+          count++;
+        }
+      }
+    }
+    if (!count) note = `${note} Nothing is saved at this size${only ? ` on ${only}` : ""}.`.trim();
+    $("viewNote").textContent = note;
+  }
+
+  $("viewSize").onchange = $("viewScreen").onchange = draw;
+  $("viewPicture").onclick = run(async () => { await takePicture(); draw(); });
+  $("viewClose").onclick = () => { $("viewer").hidden = true; };
+  draw();
+  $("viewer").hidden = false;
+}
+
+// ------------------------------------------------ macros
+
+async function newMacro() {
+  if (!okToLeave()) return;
+  const name = prompt('Name of the new macro (a folder too, like "dungeon1/place_towers"):');
+  if (!name) return;
+  if (game.macros.includes(name)) return show(`There's already a macro called ${name}`, true);
+  await api("/api/macro", {game: $("game").value, name}, []);
+  changed = false;
+  await openGame($("game").value, name);
+}
+
+function run(action) {
+  return (...args) => action(...args).catch(error => show(error.message, true));
+}
+
+$("game").addEventListener("change", run(async () => {
+  if (!okToLeave()) return ($("game").value = open.game);
+  await openGame($("game").value);
+}));
+$("macro").addEventListener("change", run(async () => {
+  if (!okToLeave()) return ($("macro").value = open.name);
+  await openMacro($("game").value, $("macro").value);
+}));
+$("new").addEventListener("click", run(newMacro));
+$("spots").addEventListener("click", run(showSpots));
+$("resize").addEventListener("click", run(toMacroSize));
+window.addEventListener("focus", run(showWindowSize));  // back from resizing Roblox
+$("save").addEventListener("click", run(save));
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "s") {
+    event.preventDefault();
+    run(save)();
+  }
+});
+
+run(async () => {
+  const games = await api("/api/games", {});
+  if (!games.length) return show("No games yet: make a folder in data/macros", true);
+  fill($("game"), games);
+  await openGame(games[0]);
+})();

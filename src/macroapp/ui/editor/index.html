@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Macro editor</title>
+  <script src="https://unpkg.com/blockly@12.5.1/blockly.min.js"></script>
+  <script src="convert.js"></script>
+  <script src="blocks.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+    body { display: grid; grid-template-rows: auto auto 1fr; }
+    #bar { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid #ddd; }
+    #bar select { min-width: 10em; }
+    #status { padding: 4px 10px; min-height: 1.3em; white-space: pre-wrap; color: #555; }
+    #status.error { color: #b00020; background: #fdecee; }
+    #blocks { position: relative; }
+    #window { margin-left: auto; color: #555; }
+    #window.warning { color: #a05a00; }
+    .modal { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; z-index: 100; }
+    .modal[hidden] { display: none; }
+    .modal .panel { background: white; padding: 10px; border-radius: 6px; max-width: 95vw; }
+    .modal .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .modal .row .grow { margin-right: auto; }
+    #viewNote { color: #a05a00; min-height: 1.3em; margin-bottom: 6px; }
+    #stage { position: relative; background: #3b4148; overflow: hidden; }
+    #stage img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .spot { position: absolute; border: 2px solid var(--colour); background: color-mix(in srgb, var(--colour) 15%, transparent); }
+    .spot span { position: absolute; left: -2px; bottom: 100%; padding: 0 4px; background: var(--colour);
+                 color: white; font-size: 12px; white-space: nowrap; }
+    .spot.low span { bottom: auto; top: 100%; }
+    .button { --colour: #4C97FF; }
+    .readable { --colour: #FF8C1A; }
+    .key { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--colour); vertical-align: middle; }
+    #shot { position: relative; user-select: none; cursor: crosshair; line-height: 0; }
+    #shot img { max-width: 92vw; max-height: 80vh; }
+    #box { position: absolute; border: 2px solid #ff3b30; background: #ff3b3033; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <label>Game <select id="game"></select></label>
+    <label>Macro <select id="macro"></select></label>
+    <button id="new">New macro</button>
+    <button id="save" title="Ctrl+S">Save</button>
+    <span id="window"></span>
+    <button id="resize" hidden></button>
+    <button id="spots">Saved spots</button>
+  </div>
+  <div id="status"></div>
+  <div id="blocks"></div>
+  <div id="picker" class="modal" hidden>
+    <div class="panel">
+      <div class="row">
+        <span class="grow">Drag a box around where <b id="pickName"></b> shows: just the value, on one line.</span>
+        <button id="pickAgain">Take a new picture</button>
+        <button id="pickCancel">Cancel</button>
+        <button id="pickSave" disabled>Save</button>
+      </div>
+      <div id="shot"><img id="pickImage" alt="Roblox" draggable="false"><div id="box" hidden></div></div>
+    </div>
+  </div>
+  <div id="viewer" class="modal" hidden>
+    <div class="panel">
+      <div class="row">
+        <label>Window size <select id="viewSize"></select></label>
+        <label>Screen <select id="viewScreen"></select></label>
+        <span class="grow"><i class="key button"></i> button, where it was last found
+          &nbsp;<i class="key readable"></i> area</span>
+        <button id="viewPicture">Take a new picture</button>
+        <button id="viewClose">Close</button>
+      </div>
+      <div id="viewNote"></div>
+      <div id="stage"></div>
+    </div>
+  </div>
+  <script src="editor.js"></script>
+</body>
+</html>

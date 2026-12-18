@@ -1,4 +1,14 @@
 [
     {"type": "click_text", "screen": "lobby", "button": "play"},
-    {"type": "click_text", "screen": "lobby", "button": "summer_event"}
+    {"type": "click_text", "screen": "lobby", "button": "summer_event"},
+
+    {"comment": "walk forward (camera already lined up) until Find Match shows",
+     "type": "key", "press": "down", "key": "w"},
+    {"type": "wait_until", "max_duration": 30000, "condition": "button_visible",
+     "screen": "summer_event", "button": "find_match"},
+    {"type": "key", "press": "up", "key": "w"},
+
+    {"type": "click_text", "screen": "summer_event", "button": "find_match"},
+    {"comment": "matchmaking can take a while",
+     "type": "click_text", "screen": "summer_event", "button": "question", "wait_duration": 60000}
 ]

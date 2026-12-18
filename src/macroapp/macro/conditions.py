@@ -94,7 +94,7 @@ class FindText(Condition):
         Checks the button exists now, so a typo shows when the macro loads
         rather than mid-game, and starts the OCR, which takes a few seconds.
         """
-        kind = entry.get("condition", entry.get("type"))
+        kind = entry.get("condition") or entry.get("reporter") or entry.get("type")
         if not game:
             raise ValueError(f"{kind!r} needs to know the game (load it with Macro.load_commands)")
         screen, button = entry.get("screen"), entry.get("button")
@@ -176,6 +176,63 @@ class FindText(Condition):
         return min(matches, key=distance)
 
 
+def find_anywhere(text):
+    """Where the Roblox window shows `text` (see text_match.find_phrase), or None.
+
+    Reads the whole window, biggest text first, and stops at the first match,
+    like FindText's first search. Nothing is saved: the text can be anything,
+    so there's no button to save it for.
+    """
+    from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
+    window = get_roblox_area()
+    if window is None:
+        return None
+    boxes = []
+    with _read_lock:
+        reading = shared_reader().read_biggest_first(window.x, window.y, window.w, window.h)
+        try:
+            for box in reading:
+                boxes.append(box)
+                matches = find_phrase(boxes, text)
+                if matches:
+                    return matches[0]
+        finally:
+            reading.close()
+    return None
+
+
+def readable_from_entry(entry, game):
+    """The "screen" and "area" of an entry naming one of the game's readables.
+    Checks the area exists now, so a typo shows when the macro loads."""
+    kind = entry.get("condition") or entry.get("reporter")
+    if not game:
+        raise ValueError(f"{kind!r} needs to know the game (load it with Macro.load_commands)")
+    screen, area = entry.get("screen"), entry.get("area")
+    if not isinstance(screen, str) or not screen or not isinstance(area, str) or not area:
+        raise ValueError(f'{kind!r} needs a "screen" and an "area"')
+    if not GameProfile.load(game).has_readable(screen, area):
+        raise ValueError(f"no readable called {area!r} on screen {screen!r} in {game}")
+    shared_reader()
+    return screen, area
+
+
+def read_readable(game, screen, area):
+    """The text boxes in one of the game's readables, left to right, read now.
+    None if Roblox isn't open or is minimised."""
+    from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
+    window = get_roblox_area()
+    if window is None:
+        return None
+    region = GameProfile.load(game).get_readable(screen, area, window)
+    if region is None:
+        raise ValueError(f"{area!r} on screen {screen!r} has no area set "
+                         f"for a {size_key(window)} window")
+    with _read_lock:
+        boxes = shared_reader().read_area(region)
+    boxes.sort(key=lambda box: box.x)
+    return boxes
+
+
 class ReadArea(Condition):
     """Reads one of the game's readables (an area set by hand in
     data/memory/<game>.json, see GameProfile.set_readable) and compares what it
@@ -204,18 +261,11 @@ class ReadArea(Condition):
         """From an entry with a "screen", an "area", an "op" and a "value".
         Checks the area exists now, so a typo shows when the macro loads."""
         kind = entry.get("condition")
-        if not game:
-            raise ValueError(f"{kind!r} needs to know the game (load it with Macro.load_commands)")
-        screen, area = entry.get("screen"), entry.get("area")
-        if not isinstance(screen, str) or not screen or not isinstance(area, str) or not area:
-            raise ValueError(f'{kind!r} needs a "screen" and an "area"')
+        screen, area = readable_from_entry(entry, game)
         op = entry.get("op")
         if op not in cls.OPS:
             raise ValueError(f'{kind!r} needs "op": one of {list(cls.OPS)}, not {op!r}')
         value = cls.check_value(entry.get("value"), kind)
-        if not GameProfile.load(game).has_readable(screen, area):
-            raise ValueError(f"no readable called {area!r} on screen {screen!r} in {game}")
-        shared_reader()
         return cls(game, screen, area, op, value)
 
     @staticmethod
@@ -228,23 +278,20 @@ class ReadArea(Condition):
         raise NotImplementedError
 
     def is_met(self):
-        from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
-        window = get_roblox_area()
-        if window is None:
+        boxes = read_readable(self.game, self.screen, self.area)
+        if boxes is None:
             return False  # not open or minimised
-
-        region = GameProfile.load(self.game).get_readable(self.screen, self.area, window)
-        if region is None:
-            raise ValueError(f"{self.area!r} on screen {self.screen!r} has no area set "
-                             f"for a {size_key(window)} window")
-        with _read_lock:
-            boxes = shared_reader().read_area(region)
-        boxes.sort(key=lambda box: box.x)
         self.last_read = " ".join(box.content for box in boxes)
         return self.compare(boxes)
 
 
 _NUMBER = re.compile(r"\d[\d,]*")  # 1250 or 1,250
+
+
+def first_number(text):
+    """The first number in `text` ("1,250" is 1250, "Wave 12/30" is 12), or None."""
+    found = _NUMBER.search(text)
+    return None if found is None else int(found.group().replace(",", ""))
 
 
 class ReadNumber(ReadArea):
@@ -261,10 +308,10 @@ class ReadNumber(ReadArea):
         return value
 
     def compare(self, boxes):
-        found = _NUMBER.search(self.last_read)
-        if found is None:
+        number = first_number(self.last_read)
+        if number is None:
             return False
-        return self.OPS[self.op](int(found.group().replace(",", "")), self.value)
+        return self.OPS[self.op](number, self.value)
 
 
 class ReadText(ReadArea):

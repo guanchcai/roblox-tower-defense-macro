@@ -54,7 +54,7 @@ class TestType(unittest.TestCase):
             ({"type": "type"}, '"type" needs "text"'),
             ({"type": "type", "text": ""}, '"type" needs "text"'),
             ({"type": "type", "text": ["e"]}, '"type" needs "text"'),
-            ({"type": "type", "text": 5}, '"type" needs "text"'),
+            ({"type": "type", "text": True}, "is a bool, but this needs a text or number"),
             ({"type": "type", "text": "aé"}, "unknown key"),
             ({"type": "type", "text": "a", "gap": "x"}, "invalid literal"),
         ]

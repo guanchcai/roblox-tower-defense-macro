@@ -10,7 +10,9 @@ from typing import Callable
 
 from macroapp.input.controller import Controller
 from macroapp.macro.command import (ActionCommand, Command, CommandType, InputType, JumpIfNot,
-                                    PressType, WaitCommand, WaitUntil)
+                                    PressType, SetVar, TypeVar, WaitCommand, WaitUntil,
+                                    type_commands)
+from macroapp.macro.reporter import NotFound
 
 POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition
 
@@ -39,6 +41,12 @@ class Task:
     wait: WaitUntil | None = None
     jump: JumpIfNot | None = None           # the jump_if_not whose check is running, if any
     jump_at: int = 0                        # ...and where it is, which its offset counts from
+    setting: SetVar | None = None           # the set whose value is being worked out, if any
+    not_found: str | None = None            # ...and what its last try couldn't find
+    variables: dict = field(default_factory=dict)  # what "set" stored, by name
+    # (cmds, pc) to go back to when the current list ends: "type" with a
+    # reporter types its text as a list of key presses run in between
+    stack: list = field(default_factory=list)
     deadline: float | None = None
     clock: float = 0.0                      # when the macro should be now; waits count from here
     result: bool | None = None
@@ -207,6 +215,9 @@ class MacroPlayer():
         task.state = TaskState.RUNNING
         while task.state == TaskState.RUNNING:
             if task.pc == len(task.cmds):
+                if task.stack:  # the end of a sub-list: back to where it was made
+                    task.cmds, task.pc = task.stack.pop()
+                    continue
                 self._release_held(task)  # a macro that ends holding a key down: let go
                 task.state = TaskState.DONE
                 break
@@ -245,6 +256,10 @@ class MacroPlayer():
                 # Carries on to the next command unless the check says otherwise:
                 # _on_jump_check_done moves pc to the target then
                 self._jump_check(task, cmd.info)
+            case CommandType.SET:
+                self._set_check(task, cmd.info)
+            case CommandType.TYPE:
+                return self._type_variable(task, cmd.info)
             case other:
                 self._fail(task, f"command {task.pc}: can't play a {other} command")
         return task.pc + 1
@@ -267,7 +282,14 @@ class MacroPlayer():
                     self.ct.key_up(info.key)
                     task.held_keys.pop(info.key, None)
             case InputType.MOUSE:
-                if info.target is None:
+                if info.var is not None:
+                    position = task.variables.get(info.var)
+                    try:
+                        x, y = (round(n) for n in position)
+                    except (TypeError, ValueError):
+                        self._fail(task, f"{info.var!r} should be a position, not {position!r}")
+                        return
+                elif info.target is None:
                     x, y = info.x, info.y
                 elif info.target.found is not None:
                     x, y = info.target.found.center  # click_text: where it was found
@@ -340,8 +362,35 @@ class MacroPlayer():
         task.deadline = None  # no time limit: it waits for its one check
         self._start_check(task)
 
-    def _condition(self, task: Task):
-        return task.jump.condition if task.jump is not None else task.wait.condition
+    def _set_check(self, task: Task, info: SetVar):
+        """Works out the value on a worker, trying again while it's NotFound,
+        until info.max_duration runs out (like a wait_until's checks)."""
+        task.state = TaskState.BLOCKED
+        task.setting = info
+        task.not_found = None
+        task.deadline = now() + info.max_duration / 1000
+        self._add_timer(task, task.deadline, lambda: self._on_timeout(task))
+        self._start_check(task)
+
+    def _type_variable(self, task: Task, info: TypeVar) -> int:
+        """Starts typing what the variable holds: a sub-list of key presses,
+        run before the command after this one. Returns where to carry on."""
+        wait = lambda ms: {"type": "wait", "duration": ms}
+        try:
+            cmds = type_commands(str(task.variables[info.name]), wait(info.hold), wait(info.gap))
+        except ValueError as error:  # a character with no key
+            self._fail(task, f"couldn't type {info.name!r}: {error}")
+            return task.pc + 1
+        task.stack.append((task.cmds, task.pc + 1))
+        task.cmds = cmds
+        return 0
+
+    def _check(self, task: Task):
+        """What the worker runs: a set's reporter, or a condition's is_met."""
+        if task.setting is not None:
+            reporter, variables = task.setting.reporter, dict(task.variables)
+            return lambda: reporter.report(variables)
+        return (task.jump.condition if task.jump is not None else task.wait.condition).is_met
 
     def _start_check(self, task):
         """Queues up response listener on condition checks"""
@@ -356,7 +405,7 @@ class MacroPlayer():
             self.inbox.put(CheckDone(task, check_id, result, error))
 
         task.checking = True
-        self.pool.submit(self._condition(task).is_met).add_done_callback(report)
+        self.pool.submit(self._check(task)).add_done_callback(report)
 
     def _on_check_done(self, task, result, error):
         task.checking = False
@@ -366,6 +415,9 @@ class MacroPlayer():
 
         if task.jump is not None:
             self._on_jump_check_done(task, result, error)
+            return
+        if task.setting is not None:
+            self._on_set_done(task, result, error)
             return
 
         if error is not None:
@@ -394,10 +446,29 @@ class MacroPlayer():
         task.clock = now()  # the check took an unpredictable time: later waits count from here
         self._make_ready(task)
 
+    def _on_set_done(self, task, value, error):
+        if isinstance(error, NotFound):  # not on screen yet: try again
+            task.not_found = str(error)
+            self._add_timer(task, now() + POLL_INTERVAL, lambda: self._start_check(task))
+            return
+        info, task.setting = task.setting, None
+        if error is not None:
+            self._fail(task, f"couldn't work out {info.name!r}: {error}")
+            return
+        task.variables[info.name] = value
+        self._cancel_timers(task)  # its timeout
+        task.clock = now()  # reading took an unpredictable time: later waits count from here
+        self._make_ready(task)
+
     def _on_timeout(self, task):
         if task.state != TaskState.BLOCKED:
             return
 
+        if task.setting is not None:
+            seconds = task.setting.max_duration / 1000
+            self._fail(task, f"gave up after {seconds:g} s working out {task.setting.name!r}: "
+                             f"{task.not_found or 'the screen was still being read'}")
+            return
         if task.wait.stop_if_unmet:
             seconds = task.wait.max_duration / 1000
             self._fail(task, f"gave up after {seconds:g} s waiting for {task.wait.condition}")

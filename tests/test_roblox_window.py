@@ -10,6 +10,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from macroapp.vision.area import Area, AreaType
+
 if sys.platform == "win32":
     import macroapp.vision.roblox_window as robloxWindow
     from macroapp.vision.roblox_window import (KEYEVENTF_KEYUP, SW_RESTORE, VK_MENU,
@@ -78,6 +80,43 @@ class TestFocusRoblox(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "win32", "the window finder is Windows only")
+@unittest.skipUnless(sys.platform == "win32", "the window finder is Windows only")
+class TestResizeRoblox(unittest.TestCase):
+    def resize(self, insides, maximised=False):
+        """resize_roblox(1280, 720) where the inside reads as each of `insides`
+        in turn; the outer window is 16 wider and 39 taller than an 800x600 inside."""
+        user32 = mock.Mock()
+        user32.IsZoomed.return_value = maximised
+
+        def window_rect(hwnd, rect):
+            rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = 10, 20, 826, 659
+        user32.GetWindowRect.side_effect = window_rect
+        areas = [Area("Roblox", 0, 0, w, h, AreaType.READABLE) for w, h in insides]
+        with mock.patch.object(robloxWindow, "_roblox_hwnd", return_value=42), \
+                mock.patch.object(robloxWindow, "_client_area", side_effect=areas), \
+                mock.patch.object(robloxWindow.ctypes, "windll", SimpleNamespace(user32=user32)):
+            return robloxWindow.resize_roblox(1280, 720, wait=0.3, settle=0), user32
+
+    def test_sizes_the_outside_so_the_inside_fits(self):
+        inside, user32 = self.resize([(800, 600), (800, 600), (1280, 720)])
+        self.assertEqual((inside.w, inside.h), (1280, 720))
+        user32.SetWindowPos.assert_called_once_with(42, None, 0, 0, 1296, 759, robloxWindow.SWP_NOMOVE |
+                                                    robloxWindow.SWP_NOZORDER | robloxWindow.SWP_NOACTIVATE)
+        user32.ShowWindow.assert_not_called()
+
+    def test_unmaximises_first(self):
+        _, user32 = self.resize([(800, 600), (1280, 720)], maximised=True)
+        user32.ShowWindow.assert_called_once_with(42, SW_RESTORE)
+
+    def test_says_what_size_it_ended_up(self):
+        inside, _ = self.resize([(800, 600)] + [(1920, 1080)] * 1000)  # full screen: it won't change
+        self.assertEqual((inside.w, inside.h), (1920, 1080))
+
+    def test_not_open(self):
+        with mock.patch.object(robloxWindow, "_roblox_hwnd", return_value=None):
+            self.assertIsNone(robloxWindow.resize_roblox(1280, 720))
+
+
 class TestCaptureRoblox(unittest.TestCase):
     def capture(self, windows, prints=True):
         """capture_roblox with these windows; returns (result, user32, gdi32)."""

@@ -109,6 +109,46 @@ def focus_window(hwnd, wait=FOCUS_WAIT):
     return True
 
 
+SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x2, 0x4, 0x10  # SetWindowPos: only change the size
+RESIZE_WAIT = 1.0   # seconds to wait for Roblox to take its new size
+SETTLE = 0.5        # ...and then to redraw its screen at that size
+
+
+def resize_roblox(width, height, wait=RESIZE_WAIT, settle=SETTLE):
+    """Makes the inside of the Roblox window `width` x `height`, keeping its
+    top left corner where it is. A maximised window is un-maximised first,
+    as Windows won't resize it otherwise.
+
+    Returns the inside (an Area) afterwards, which may not be the size asked
+    for: Roblox in full screen (F11) keeps its size. None if Roblox isn't
+    open or is minimised.
+    """
+    user32 = ctypes.windll.user32
+    hwnd = _roblox_hwnd()
+    if hwnd is None:
+        return None
+    if user32.IsZoomed(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    outer = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(outer))
+    inside = _client_area(hwnd)
+    # The title bar and borders stay the same size, so add them to the inside's
+    extra_w = (outer.right - outer.left) - inside.w
+    extra_h = (outer.bottom - outer.top) - inside.h
+    user32.SetWindowPos(hwnd, None, 0, 0, width + extra_w, height + extra_h,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+
+    deadline = time.monotonic() + wait
+    inside = _client_area(hwnd)
+    while (inside.w, inside.h) != (width, height):
+        if time.monotonic() >= deadline:
+            return inside
+        time.sleep(0.02)
+        inside = _client_area(hwnd)
+    time.sleep(settle)
+    return inside
+
+
 def focus_roblox():
     """Bring the Roblox window to the front, un-minimising it if needed.
 

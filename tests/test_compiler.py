@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import macroapp.macro.compiler as compiler
 import macroapp.macro.loader as macroModule
 from fakes import MockController
 from macroapp.macro.command import CommandType
@@ -173,6 +174,31 @@ class TestShape(CompilerTest):
         a, *_ = self.load([if_(cond(True), []), if_(cond(True), [])])
         b = self.macro.commands[1]
         self.assertIsNot(a.info.condition, b.info.condition)
+
+
+class TestScreen(CompilerTest):
+    def test_compiles_in_place(self):
+        cmds = self.load([wait(1), {"type": "screen", "screen": "lobby", "do": [wait(2), wait(3)]}, wait(4)])
+        self.assertEqual(self.shape(cmds), ["wait 1", "wait 2", "wait 3", "wait 4"])
+
+    def test_buttons_and_readables_inside_get_its_screen(self):
+        inside = [
+            {"type": "click_text", "button": "play"},
+            {"type": "if", "condition": {"condition": "number", "area": "coins"}, "then": [
+                {"type": "click", "at": {"reporter": "position_of", "button": "x", "screen": "other"}}]},
+            {"type": "screen", "screen": "end", "do": [{"type": "click_text", "button": "next"}]},
+        ]
+        self.assertEqual(compiler._on_screen(inside, "lobby"), [
+            {"type": "click_text", "button": "play", "screen": "lobby"},
+            {"type": "if", "condition": {"condition": "number", "area": "coins", "screen": "lobby"}, "then": [
+                {"type": "click", "at": {"reporter": "position_of", "button": "x", "screen": "other"}}]},
+            {"type": "screen", "screen": "end", "do": [{"type": "click_text", "button": "next"}]},
+        ])
+
+    def test_errors_name_the_place_inside(self):
+        self.assertEqual(self.load_error([{"type": "screen", "screen": "lobby", "do": [{"type": "clik"}]}]),
+                         "main, command 0.do[0] ({'type': 'clik'}): unknown type 'clik'")
+        self.assertIn('"screen" needs "screen"', self.load_error([{"type": "screen", "do": []}]))
 
 
 class TestErrors(CompilerTest):

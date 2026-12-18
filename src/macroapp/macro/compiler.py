@@ -5,10 +5,15 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "run",          "macro": "lobby_to_dungeon"}
     {"type": "if",           "condition": C, "then": [...], "else": [...]}   ("else" optional)
     {"type": "repeat_until", "condition": C, "do": [...]}
+    {"type": "screen",       "screen": "lobby", "do": [...]}
 
 C is a condition object, e.g. {"condition": "button_visible", "screen": "lobby",
 "button": "play"} (see condition_registry). repeat_until checks C before each
 pass, so if it's met straight away the body never runs.
+
+screen saves writing "screen" over and over: a button or readable inside its
+"do" with no "screen" of its own is on that screen. It only groups: its
+commands are compiled in its place.
 
 Blocks become jumps, which count from themselves, so a compiled block works
 wherever it ends up in the list:
@@ -100,6 +105,13 @@ def _compile_entry(entry, game_folder, name, chain, where):
             return [_jump_if_not(len(then_commands) + 2, condition), *then_commands,
                     _jump(len(else_commands) + 1), *else_commands]
 
+        case "screen":
+            screen = entry.get("screen")
+            if not isinstance(screen, str) or not screen:
+                raise ValueError('"screen" needs "screen": the name of the screen')
+            inside = {**entry, "do": _on_screen(entry.get("do"), screen)}
+            return _block(inside, "do", game_folder, name, chain, where)
+
         case "repeat_until":
             condition = _condition(entry, game)
             do_commands = _block(entry, "do", game_folder, name, chain, where)
@@ -124,6 +136,19 @@ def _block(entry, key, game_folder, name, chain, where, optional=False):
     if not isinstance(entries, list):
         raise ValueError(f'"{entry["type"]}" needs "{key}": a list of commands')
     return compile_block(entries, game_folder, name, chain, f"{where}.{key}")
+
+
+def _on_screen(value, screen):
+    """A copy of `value` where every button or readable with no "screen" is on
+    `screen`. Screen blocks inside it keep their own."""
+    if isinstance(value, list):
+        return [_on_screen(item, screen) for item in value]
+    if not isinstance(value, dict) or value.get("type") == "screen":
+        return value
+    value = {key: _on_screen(item, screen) for key, item in value.items()}
+    if ("button" in value or "area" in value) and "screen" not in value:
+        value["screen"] = screen
+    return value
 
 
 def _jump(offset):

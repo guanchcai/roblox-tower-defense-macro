@@ -8,8 +8,12 @@ ignoring case, punctuation and spacing:
 
 Spacing is ignored because OCR often drops or adds a space ("SummerEvent"),
 and boxes are joined because it sometimes splits one phrase into several.
+
+Text with no letters or digits at all, like a "?" button, has no words to
+match, so it matches a box that reads exactly those symbols instead.
 """
 import re
+import unicodedata
 
 from macroapp.vision.area import Area, AreaType
 
@@ -58,7 +62,7 @@ def find_phrase(boxes, wanted):
     around just the matched words, with them in `content`. Empty if none."""
     target = squash(wanted)
     if not target:
-        return []
+        return _symbols(boxes, wanted)
 
     found = []
     for start_box in boxes:
@@ -78,6 +82,19 @@ def find_phrase(boxes, wanted):
                     found.append(_area(words[first:last + 1]))
                     break
     return found
+
+
+def _symbols(boxes, wanted):
+    """The boxes that read exactly `wanted`, spaces aside, for text with no
+    words in it like "?". OCR sometimes reads the full-width "？": NFKC turns
+    that into "?"."""
+    def plain(text):
+        return "".join(unicodedata.normalize("NFKC", text).split())
+
+    target = plain(wanted)
+    if not target:
+        return []
+    return [box for box in boxes if plain(box.content) == target]
 
 
 def _area(run):

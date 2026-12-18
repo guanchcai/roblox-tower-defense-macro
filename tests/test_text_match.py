@@ -96,5 +96,21 @@ class TestSeveralBoxes(unittest.TestCase):
         self.assertEqual(len(find_phrase(boxes, "Summer Event")), 1)
 
 
+class TestSymbols(unittest.TestCase):
+    """Text with no letters or digits, like a "?" button."""
+
+    def test_box_reading_just_it(self):
+        self.assertEqual(found_texts([box("Play", 0), box("?", 200)], "?"), ["?"])
+
+    def test_full_width_and_spaces(self):
+        self.assertEqual(found_texts([box(" ？ ", 200)], "?"), [" ？ "])
+
+    def test_not_inside_other_text(self):
+        self.assertEqual(found_texts([box("Why?", 0), box("??", 200)], "?"), [])
+
+    def test_nothing_at_all_matches_nothing(self):
+        self.assertEqual(found_texts([box(" ", 0)], " "), [])
+
+
 if __name__ == "__main__":
     unittest.main()

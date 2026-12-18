@@ -96,6 +96,13 @@ class GameProfile:
             raise ValueError("a button needs a screen, a name and a text")
         self.buttons.setdefault(screen, {})[name] = text
 
+    def remove_button(self, screen, name):
+        """Forget a button and everywhere it was found. Doesn't save."""
+        self.text_of(screen, name)  # check it exists
+        _remove(self.buttons, screen, name)
+        for screens in self.positions.values():
+            _remove(screens, screen, name)
+
     def text_of(self, screen, name):
         if name not in self.buttons.get(screen, {}):
             raise KeyError(f"no button called {name!r} on screen {screen!r} in {self.game}")
@@ -146,6 +153,13 @@ class GameProfile:
         screens = self.readables.setdefault(size_key(window), {})
         screens.setdefault(screen, {})[name] = _relative(area, window)
 
+    def remove_readable(self, screen, name):
+        """Forget a readable's area at every window size. Doesn't save."""
+        if not self.has_readable(screen, name):
+            raise KeyError(f"no readable called {name!r} on screen {screen!r} in {self.game}")
+        for screens in self.readables.values():
+            _remove(screens, screen, name)
+
     def _check(self):
         """Check a loaded file makes sense: texts are strings, positions are only
         for buttons that exist and have x, y, w and h."""
@@ -168,6 +182,14 @@ class GameProfile:
                     if set(box) != {"x", "y", "w", "h"}:
                         raise ValueError(f"readable {name!r} on {screen!r} at {size} "
                                          f"needs x, y, w and h")
+
+
+def _remove(screens, screen, name):
+    """Removes screens[screen][name], and the screen too if that empties it."""
+    names = screens.get(screen, {})
+    names.pop(name, None)
+    if not names:
+        screens.pop(screen, None)
 
 
 def _copy_sizes(sizes):

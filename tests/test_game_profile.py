@@ -129,6 +129,35 @@ class TestButtons(ProfileTest):
         self.assertEqual(p.get_button("lobby", "play_again", window()).x, 100)
 
 
+class TestRemove(ProfileTest):
+    def test_remove_button_and_its_positions(self):
+        p = self.profile()
+        p.update_button("lobby", "play", box(300, 200), window())
+        p.remove_button("lobby", "play")
+        self.assertEqual(p.buttons, {"lobby": {"dungeons": "Dungeons"}, "in_game": {"play": "Play"}})
+        self.assertEqual(p.positions, {"1920x1080": {}})
+
+    def test_remove_last_button_removes_its_screen(self):
+        p = self.profile()
+        p.remove_button("in_game", "play")
+        self.assertNotIn("in_game", p.buttons)
+
+    def test_remove_unknown_button(self):
+        with self.assertRaises(KeyError):
+            self.profile().remove_button("lobby", "nope")
+
+    def test_remove_readable_at_every_size(self):
+        p = self.profile()
+        p.set_readable("in_game", "coins", box(10, 10), window())
+        p.set_readable("in_game", "coins", box(10, 10), window(w=1280, h=720))
+        p.set_readable("in_game", "wave", box(10, 60), window())
+        p.remove_readable("in_game", "coins")
+        self.assertFalse(p.has_readable("in_game", "coins"))
+        self.assertTrue(p.has_readable("in_game", "wave"))
+        with self.assertRaises(KeyError):
+            p.remove_readable("in_game", "coins")
+
+
 class TestSaveLoad(ProfileTest):
     def test_missing_file_gives_empty_profile(self):
         p = GameProfile.load("new_game")

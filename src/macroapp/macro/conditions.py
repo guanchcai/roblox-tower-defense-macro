@@ -147,7 +147,9 @@ class FindText(Condition):
         the first match: boxes come biggest text first, and a button's text is
         usually among the biggest, so most of the window is never read. With a
         stored place the region is small, so it reads it all and picks the
-        match closest to where the button was last found.
+        match closest to where the button was last found. There the match is
+        loose (see text_match), as the place already says it's the button and
+        OCR misreads small pictures more ("Play" as "lay").
         """
         reader = shared_reader()
         boxes = []
@@ -162,18 +164,21 @@ class FindText(Condition):
                 reading.close()
         self.reads += 1
         self.last_read = [box.content for box in boxes]
-        matches = find_phrase(boxes, text)
+        if stored is None:
+            matches = find_phrase(boxes, text)
+            return matches[0] if matches else None
+        matches = find_phrase(boxes, text, loose=True)
         if not matches:
             return None
-        if stored is None:
-            return matches[0]
         sx, sy = stored.center
 
         def distance(box):
             x, y = box.center
             return (x - sx) ** 2 + (y - sy) ** 2
 
-        return min(matches, key=distance)
+        # the closest of the best matches: an exact one beats a nearer misread
+        best = [m for m in matches if squash(m.content) == squash(text)] or matches
+        return min(best, key=distance)
 
 
 def find_anywhere(text):

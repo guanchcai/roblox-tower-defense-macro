@@ -139,6 +139,26 @@ class TestFindText(FindTextTest):
         self.assertEqual(find.found, nudged)
         self.assertEqual(self.stored(), {"x": 820, "y": 590, "w": 100, "h": 40})
 
+    def test_misread_at_stored_place_still_found(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        lay = text_box("lay", 1815, 700)  # OCR dropped the P
+        self.reader.screen = [lay]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, lay)
+
+    def test_exact_beats_a_closer_misread(self):
+        self.store("lobby", "play", text_box("Play", 1800, 700))
+        exact = text_box("Play", 1830, 720)
+        self.reader.screen = [text_box("lay", 1800, 700), exact]
+        find = FindText("tower", "lobby", "play")
+        self.assertTrue(find.is_met())
+        self.assertEqual(find.found, exact)
+
+    def test_misread_not_accepted_in_whole_window(self):
+        self.reader.screen = [text_box("lay", 1800, 700)]
+        self.assertFalse(FindText("tower", "lobby", "play").is_met())
+
     def test_search_around_stored_stays_inside_window(self):
         corner = text_box("Play", WINDOW.x + 5, WINDOW.y + 5)
         self.store("lobby", "play", corner)

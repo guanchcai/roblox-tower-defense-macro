@@ -96,6 +96,34 @@ class TestSeveralBoxes(unittest.TestCase):
         self.assertEqual(len(find_phrase(boxes, "Summer Event")), 1)
 
 
+def loose_texts(boxes, wanted):
+    return [a.content for a in find_phrase(boxes, wanted, loose=True)]
+
+
+class TestLoose(unittest.TestCase):
+    def test_misread_letters(self):
+        for read in ("lay", "Plav", "Plays", "PIay"):
+            with self.subTest(read=read):
+                self.assertEqual(loose_texts([box(read, 0)], "Play"), [read])
+                self.assertEqual(found_texts([box(read, 0)], "Play"), [])  # not when exact
+
+    def test_still_whole_words(self):
+        self.assertEqual(loose_texts([box("Replay", 0), box("Players", 200)], "Play"), [])
+
+    def test_one_typo_per_four_letters(self):
+        self.assertEqual(loose_texts([box("Sumer Evnt", 0)], "Summer Event"), ["Sumer Evnt"])  # 2 of 11
+        self.assertEqual(loose_texts([box("Sumr Evnt", 0)], "Summer Event"), [])            # 3 of 11
+
+    def test_short_words_stay_exact(self):
+        self.assertEqual(loose_texts([box("On", 0)], "OK"), [])
+
+    def test_exact_first(self):
+        self.assertEqual(loose_texts([box("lay", 0), box("Play", 200)], "Play"), ["Play", "lay"])
+
+    def test_split_boxes_with_a_typo(self):
+        self.assertEqual(loose_texts([box("Sumer", 0), box("Event", 110)], "Summer Event"), ["Sumer Event"])
+
+
 class TestSymbols(unittest.TestCase):
     """Text with no letters or digits, like a "?" button."""
 

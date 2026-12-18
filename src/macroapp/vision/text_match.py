@@ -9,6 +9,13 @@ ignoring case, punctuation and spacing:
 Spacing is ignored because OCR often drops or adds a space ("SummerEvent"),
 and boxes are joined because it sometimes splits one phrase into several.
 
+A loose match also lets OCR get some letters wrong, 1 per 4 letters
+(typos_allowed): "Play" matches "lay" or "Plav", but still not "Replay", as
+the words must still be whole. Words of 3 letters or fewer must be exact.
+It's for small places already known to hold the text (a saved spot), where a
+misread is likelier than a different word. Across a whole window, one wrong
+letter would match too much ("Play" would match "Pay").
+
 Text with no letters or digits at all, like a "?" button, has no words to
 match, so it matches a box that reads exactly those symbols instead.
 """
@@ -57,14 +64,21 @@ def _x_at(box, char_index):
     return box.x + round(box.w * char_index / max(len(box.content), 1))
 
 
-def find_phrase(boxes, wanted):
+def typos_allowed(target):
+    """How many letters a loose match of squashed `target` may get wrong."""
+    return len(target) // 4
+
+
+def find_phrase(boxes, wanted, loose=False):
     """Every place `boxes` read `wanted` (see the module docstring), as Areas
-    around just the matched words, with them in `content`. Empty if none."""
+    around just the matched words, with them in `content`. Empty if none.
+    With `loose`, closest first: exact matches before ones with typos."""
     target = squash(wanted)
     if not target:
         return _symbols(boxes, wanted)
+    allowed = typos_allowed(target) if loose else 0
 
-    found = []
+    found = []  # (typos, area)
     for start_box in boxes:
         # every word on the line from here, with the box and characters it came from
         words = [(m.group().casefold(), box, m.start(), m.end())
@@ -73,15 +87,37 @@ def find_phrase(boxes, wanted):
         for first in range(len(words)):
             if words[first][1] is not start_box:
                 break  # runs starting in later boxes are found from those boxes
-            joined = ""
+            joined, best = "", None
             for last in range(first, len(words)):
                 joined += words[last][0]
-                if not target.startswith(joined):
+                if len(joined) > len(target) + allowed or \
+                        (not allowed and not target.startswith(joined)):
                     break  # can't become a match any more: stop early
-                if joined == target:
-                    found.append(_area(words[first:last + 1]))
-                    break
-    return found
+                typos = _typos(joined, target, allowed)
+                if typos <= allowed and (best is None or typos < best[0]):
+                    best = (typos, _area(words[first:last + 1]))
+            if best is not None:
+                found.append(best)
+    found.sort(key=lambda match: match[0])  # stable: same-typo matches keep their order
+    return [area for _, area in found]
+
+
+def _typos(a, b, limit):
+    """How many letters to add, remove or change to turn `a` into `b`
+    (Levenshtein distance), or limit + 1 once it's sure to be more than limit."""
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        if min(current) > limit:
+            return limit + 1
+        previous = current
+    return previous[-1]
 
 
 def _symbols(boxes, wanted):

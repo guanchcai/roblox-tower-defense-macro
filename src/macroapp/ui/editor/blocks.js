@@ -186,7 +186,8 @@
       output("m_add", VALUE, "Number", ROUND, "%1 + %2",
              [slot("A", "Number"), slot("B", "Number")], {inputsInline: true}),
       output("m_add_position", VALUE, "Position", SQUARE, "%1 + %2",
-             [slot("A", "Position"), slot("B", "Position")], {inputsInline: true}),
+             [slot("A", "Position"), slot("B", "Position")],
+             {inputsInline: true, tooltip: 'Right-click and pick "Show on Roblox" to see where it clicks'}),
       output("m_raw_value", RAW, null, ROUND, "json %1", [text("JSON", "{}")],
              {tooltip: "A value the editor has no block for, kept as it is in the file"}),
     ]);

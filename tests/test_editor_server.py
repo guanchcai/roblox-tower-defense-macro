@@ -168,6 +168,34 @@ class TestMemory(EditorTest):
             with self.assertRaisesRegex(LookupError, "couldn't see Roblox"):
                 server.capture()
 
+    def test_where(self):
+        server.add_button("tower", {"screen": "lobby", "name": "play", "text": "Play"})
+        window = Area("Roblox", 100, 140, 1280, 720, AreaType.READABLE)
+        def seen(find):  # FindText.is_met: found where it was looked for
+            find.found = mock.Mock(center=(400, 500))
+            return True
+        entries = [[150, 200],
+                   {"reporter": "add", "of": [{"reporter": "position_of", "screen": "lobby", "button": "play"},
+                                              [0, 30]]},
+                   {"reporter": "var", "name": "spot"},
+                   {"reporter": "position_of", "screen": "lobby", "button": "nope"}]
+        with mock.patch("macroapp.vision.roblox_window.get_roblox_area", return_value=window), \
+                mock.patch("macroapp.macro.reporter.shared_reader"), \
+                mock.patch("macroapp.macro.conditions.shared_reader"), \
+                mock.patch("macroapp.macro.conditions.FindText.is_met", seen):
+            answer = server.where("tower", entries)
+        self.assertEqual(answer["window"], {"x": 100, "y": 140})
+        found = answer["found"]
+        self.assertEqual(found[:2], [{"x": 50, "y": 60}, {"x": 300, "y": 390}])
+        self.assertIn("hasn't been set", found[2]["error"])
+        self.assertIn("nope", found[3]["error"])
+
+        with mock.patch("macroapp.vision.roblox_window.get_roblox_area", return_value=None):
+            with self.assertRaisesRegex(LookupError, "couldn't see Roblox"):
+                server.where("tower", entries)
+        with self.assertRaises(ValueError):
+            server.where("tower", {"not": "a list"})
+
 
 class TestHttp(EditorTest):
     def setUp(self):

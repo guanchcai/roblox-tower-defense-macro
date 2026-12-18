@@ -313,5 +313,11 @@
     return Object.keys(stmts).find(name => stmts[name] === key);
   }
 
-  Object.assign(exports, {macroToState, stateToMacro, statementInput});
+  // One value block's entry, with every "screen" written out. `block` is
+  // Blockly's saved JSON for it, `variables` the workspace's [{id, name}]
+  function valueToEntry(block, variables) {
+    return toEntry(block, {names: new Map(variables.map(v => [v.id, v.name])), screen: null});
+  }
+
+  Object.assign(exports, {macroToState, stateToMacro, statementInput, valueToEntry});
 })(typeof module !== "undefined" ? module.exports : (window.MacroConvert = {}));

@@ -3,7 +3,7 @@
 // the real compiler; if something's wrong, the block at fault gets a warning.
 // The button, area and screen menus' "New..." and "Forget..." entries change
 // the game's memory through the same API (game.actions below).
-const {macroToState, stateToMacro, statementInput} = MacroConvert;
+const {macroToState, stateToMacro, statementInput, valueToEntry} = MacroConvert;
 
 const game = {buttons: [], readables: [], macros: [], screens: []};  // the dropdowns' choices (see blocks.js)
 const workspace = Blockly.inject("blocks", {
@@ -356,6 +356,112 @@ async function showSpots() {
   $("viewClose").onclick = () => { $("viewer").hidden = true; };
   draw();
   $("viewer").hidden = false;
+}
+
+// ------------------------------------------------ where a position is
+
+// The position block a right-click on `block` is about: the block itself, or
+// what a "click" block clicks
+function positionBlock(block) {
+  if (block.type === "m_click_at") return block.getInputTargetBlock("AT");
+  const check = block.outputConnection && block.outputConnection.getCheck();
+  return check && check.includes("Position") ? block : null;
+}
+
+Blockly.ContextMenuRegistry.registry.register({
+  id: "show_position",
+  scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+  displayText: "Show on Roblox",
+  weight: -1,  // first
+  preconditionFn: scope => (open && positionBlock(scope.block) ? "enabled" : "hidden"),
+  callback: scope => run(showPosition)(positionBlock(scope.block)),
+});
+
+// Shows on a picture of Roblox where a position block clicks, worked out as
+// the macro would now. For "a + b" it also shows where a is and the offset b
+// from it. If what moves the click is a fixed "x y" block, clicking the
+// picture moves the click there by changing that block
+async function showPosition(block) {
+  const NS = "http://www.w3.org/2000/svg";
+  const image = $("whereImage"), marks = $("whereMarks");
+  const variables = workspace.getVariableMap().getAllVariables().map(v => ({id: v.getId(), name: v.getName()}));
+  const entryOf = b => valueToEntry(Blockly.serialization.blocks.save(b, {addNextBlocks: false}), variables);
+  const isAdd = block.type === "m_add_position";
+  const start = isAdd && block.getInputTargetBlock("A");
+  if (isAdd && !start) throw new Error('Put a position in the first slot of the "+" first');
+  const fixed = isAdd ? block.getInputTargetBlock("B") : block;
+  const movable = fixed && fixed.type === "m_posval" ? fixed : null;
+  let shot, corner, base, target;  // base: where a is, for "a + b"
+
+  async function look() {
+    show("Looking for it on Roblox...");
+    const entries = isAdd ? [entryOf(start), entryOf(block)] : [entryOf(block)];
+    let found;
+    [shot, {window: corner, found}] = await Promise.all([api("/api/capture", {}),
+                                                 api("/api/where", {game: open.game}, entries)]);
+    [base, target] = isAdd ? found : [null, found[0]];
+    $("where").hidden = false;
+    await new Promise((resolve, reject) => {  // drawn once it's shown, to know its size
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("couldn't show the picture of Roblox"));
+      image.src = `data:image/png;base64,${shot.image}`;
+    });
+    show("");
+    draw();
+  }
+
+  function add(parent, name, attributes, text) {
+    const element = document.createElementNS(NS, name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    if (text) element.textContent = text;
+    return parent.appendChild(element);
+  }
+
+  const has = point => point && !point.error;
+  const round = n => Math.round(n);
+
+  function draw() {
+    const scale = image.clientWidth / shot.width;
+    const [x, y] = [p => p.x * scale, p => p.y * scale];
+    marks.replaceChildren();
+    if (has(base) && has(target)) {
+      add(marks, "line", {x1: x(base), y1: y(base), x2: x(target), y2: y(target),
+                          stroke: "#ff3b30", "stroke-width": 2, "stroke-dasharray": "6 4"});
+      add(marks, "text", {x: (x(base) + x(target)) / 2 + 8, y: (y(base) + y(target)) / 2, fill: "#ff3b30"},
+          `+ ${round(target.x - base.x)}, ${round(target.y - base.y)}`);
+    }
+    if (has(base)) {
+      add(marks, "circle", {cx: x(base), cy: y(base), r: 6, fill: "#4C97FF", stroke: "white", "stroke-width": 2});
+      add(marks, "text", {x: x(base) + 10, y: y(base) - 8, fill: "#4C97FF"}, "from here");
+    }
+    if (has(target)) {
+      add(marks, "circle", {cx: x(target), cy: y(target), r: 9, fill: "none", stroke: "#ff3b30", "stroke-width": 3});
+      add(marks, "circle", {cx: x(target), cy: y(target), r: 2, fill: "#ff3b30"});
+      add(marks, "text", {x: x(target) + 12, y: y(target) + 18, fill: "#ff3b30"},
+          `clicks here (${round(target.x)}, ${round(target.y)} in the window)`);
+    }
+    const notes = [];
+    if (base && base.error) notes.push(`Couldn't work out where it starts: ${base.error}.`);
+    else if (target.error) notes.push(`Couldn't work out where it clicks: ${target.error}.`);
+    if (movable && (!isAdd || has(base))) notes.push("Click the picture to move the click there.");
+    $("whereNote").textContent = notes.join(" ");
+    $("whereStage").className = movable ? "movable" : "";
+  }
+
+  image.onclick = event => {
+    if (!movable || (isAdd && !has(base))) return;
+    const rect = image.getBoundingClientRect();
+    const scale = shot.width / rect.width;
+    target = {x: round((event.clientX - rect.left) * scale), y: round((event.clientY - rect.top) * scale)};
+    // an offset is from a; a fixed position is on the screen, not in the window
+    const [dx, dy] = isAdd ? [base.x, base.y] : [-corner.x, -corner.y];
+    movable.setFieldValue(target.x - round(dx), "X");
+    movable.setFieldValue(target.y - round(dy), "Y");
+    draw();
+  };
+  $("whereAgain").onclick = run(look);
+  $("whereClose").onclick = () => { $("where").hidden = true; };
+  await look();
 }
 
 // ------------------------------------------------ macros

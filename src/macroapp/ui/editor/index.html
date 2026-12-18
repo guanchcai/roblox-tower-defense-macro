@@ -34,6 +34,11 @@
     #shot { position: relative; user-select: none; cursor: crosshair; line-height: 0; }
     #shot img { max-width: 92vw; max-height: 80vh; }
     #box { position: absolute; border: 2px solid #ff3b30; background: #ff3b3033; pointer-events: none; }
+    #whereStage { position: relative; user-select: none; line-height: 0; }
+    #whereStage.movable { cursor: crosshair; }
+    #whereStage img { max-width: 92vw; max-height: 80vh; }
+    #whereMarks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #whereMarks text { font: bold 13px system-ui, sans-serif; paint-order: stroke; stroke: white; stroke-width: 3px; }
   </style>
 </head>
 <body>
@@ -71,6 +76,16 @@
       </div>
       <div id="viewNote"></div>
       <div id="stage"></div>
+    </div>
+  </div>
+  <div id="where" class="modal" hidden>
+    <div class="panel">
+      <div class="row">
+        <span class="grow" id="whereNote"></span>
+        <button id="whereAgain">Look again</button>
+        <button id="whereClose">Close</button>
+      </div>
+      <div id="whereStage"><img id="whereImage" alt="Roblox" draggable="false"><svg id="whereMarks"></svg></div>
     </div>
   </div>
   <script src="editor.js"></script>

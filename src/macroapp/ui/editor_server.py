@@ -28,6 +28,9 @@ and to change what the game's memory (data/memory/<game>.json) knows:
     POST /api/forget?game=G            body: {"kind": "button" or "readable", "screen", "name"}
     POST /api/resize                   body: {"width", "height"}: resizes Roblox's inside to
                                        that, and answers the size it ended up
+    POST /api/where?game=G             body: a list of position values, like "at" in a
+                                       macro file. Answers {"window": {"x", "y"}, "found":
+                                       [{"x", "y"} in the window, or {"error"}]}
 
 It only answers this computer, and only to the page itself (see _allowed).
 """
@@ -197,6 +200,29 @@ def capture():
     return {"image": base64.b64encode(png.tobytes()).decode(), "width": window.w, "height": window.h}
 
 
+def where(game, entries):
+    """Where position values (as a macro file has them) are on Roblox now,
+    relative to its window, worked out as the macro does when it plays: a
+    button or text is looked for on screen. Each is {"x", "y"}, or {"error"}
+    if it can't be worked out (not on screen, a variable, a mistake)."""
+    from macroapp.macro.reporter import MTypes, reporter_from_entry
+    from macroapp.vision.roblox_window import get_roblox_area  # Windows only
+    _game_folder(game)
+    if not isinstance(entries, list):
+        raise ValueError("send a list of positions")
+    window = get_roblox_area()
+    if window is None:
+        raise LookupError("couldn't see Roblox: is it open and not minimised?")
+    found = []
+    for entry in entries:
+        try:
+            x, y = reporter_from_entry(entry, game, (MTypes.POSITION,)).report({})
+            found.append({"x": x - window.x, "y": y - window.y})
+        except ValueError as error:  # NotFound is one too
+            found.append({"error": str(error)})
+    return {"window": {"x": window.x, "y": window.y}, "found": found}
+
+
 def format_json(value, indent=0, expand=False):
     """JSON with each list or object on one line if it fits in LINE_WIDTH,
     else one item per line, like the hand-written macro files."""
@@ -266,6 +292,8 @@ class Handler(BaseHTTPRequestHandler):
                 return forget(query["game"], body)
             case "/api/resize":
                 return resize(body)
+            case "/api/where":
+                return where(query["game"], body)
         raise LookupError(f"nothing at {path}")
 
     def _allowed(self):

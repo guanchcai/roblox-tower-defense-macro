@@ -104,6 +104,34 @@ class TestBiggestFirst(unittest.TestCase):
         self.assertEqual(got[0].x, 105)
 
 
+class SizeEngine(FakeEngine):
+    """A FakeEngine that remembers the size of the last picture it was given."""
+    def __call__(self, image, **kwargs):
+        self.size = image.shape[:2]
+        return super().__call__(image, **kwargs)
+
+
+class TestSmallPictures(unittest.TestCase):
+    # A 96x64 picture is read 3 times bigger (short side MIN_SIDE = 192), so
+    # the engine's box at (30, 60) is at (10, 20) in the picture
+    def test_enlarged_and_boxes_scaled_back(self):
+        engine = SizeEngine([(30, 60, 150, 60, "Play", 0.9)])
+        got = reader_with(engine).read_image(np.zeros((64, 96, 3), np.uint8), 1000, 500)
+        self.assertEqual(engine.size, (192, 288))
+        self.assertEqual([(a.x, a.y, a.w, a.h, a.content) for a in got], [(1010, 520, 50, 20, "Play")])
+
+    def test_biggest_first_too(self):
+        engine = SizeEngine([(30, 60, 150, 60, "Play", 0.9)])
+        got = list(reader_with(engine).read_image_biggest_first(np.zeros((64, 96, 3), np.uint8)))
+        self.assertEqual(engine.size, (192, 288))
+        self.assertEqual([(a.x, a.y, a.w, a.h) for a in got], [(10, 20, 50, 20)])
+
+    def test_big_pictures_left_alone(self):
+        engine = SizeEngine(BOXES)
+        reader_with(engine).read_image(engine.image())
+        self.assertEqual(engine.size, (300, 400))
+
+
 class TestCapture(unittest.TestCase):
     """Inside Roblox, capture crops the picture asked from the window itself;
     anywhere else it falls back to a screenshot."""

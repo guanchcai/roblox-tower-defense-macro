@@ -1,5 +1,6 @@
 import copy
 
+import cv2
 import mss
 import numpy as np
 from rapidocr import RapidOCR
@@ -14,19 +15,33 @@ from macroapp.vision.roblox_window import capture_roblox
 # window (1.3 s instead of 0.17 s). Only shrink images, and only big ones.
 OCR_PARAMS = {"Det.limit_type": "max", "Det.limit_side_len": 2000}
 
+# ...but the text finder is unreliable on very small pictures: it read a
+# saved spot's "Play" as "lay" at one margin and fine at others. Pictures with
+# a short side below this are enlarged first, which read it at every margin
+MIN_SIDE = 192
+
 # Boxes read at a time by read_biggest_first. Reading in batches pads every
 # box to the widest in the batch, and sorting by height (not width) makes that
 # padding big, so one at a time was fastest (whole window: 10 s vs 13.5 s for 6)
 RECOGNISE_BATCH = 1
 
 
-def _box_area(corners, offset_x, offset_y, text=""):
-    """RapidOCR's 4 corner points as an Area in screen coordinates."""
-    xs = [int(p[0]) for p in corners]
-    ys = [int(p[1]) for p in corners]
+def _box_area(corners, offset_x, offset_y, text="", scale=1.0):
+    """RapidOCR's 4 corner points, in a picture enlarged `scale` times, as an
+    Area in screen coordinates."""
+    xs = [int(p[0] / scale) for p in corners]
+    ys = [int(p[1] / scale) for p in corners]
     bx, by = min(xs), min(ys)
     return Area(text, offset_x + bx, offset_y + by, max(xs) - bx, max(ys) - by,
                 AreaType.READABLE, text)
+
+
+def _enlarged(image):
+    """`image` scaled up so its short side is at least MIN_SIDE, and how many times."""
+    scale = MIN_SIDE / min(image.shape[:2])
+    if scale <= 1:
+        return image, 1.0
+    return cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC), scale
 
 
 class ScreenReader:
@@ -78,6 +93,7 @@ class ScreenReader:
         """read_biggest_first on an already captured image."""
         # RapidOCR keeps use_det/use_cls/use_rec from one call to the next, so
         # every call says all three
+        image, scale = _enlarged(image)
         found = self.engine(image, use_det=True, use_cls=False, use_rec=False)
         if found.boxes is None:
             return
@@ -92,14 +108,15 @@ class ScreenReader:
             result = recogniser(TextRecInput(img=crops))
             for c, text, confidence in zip(batch, result.txts, result.scores):
                 if confidence >= min_confidence:
-                    yield _box_area(c, offset_x, offset_y, text)
+                    yield _box_area(c, offset_x, offset_y, text, scale)
 
     def read_image(self, image, offset_x=0, offset_y=0, min_confidence=0.4):
         """OCR an already captured image. Offsets convert boxes to screen coordinates."""
+        image, scale = _enlarged(image)
         result = self.engine(image, use_det=True, use_cls=True, use_rec=True)
         if result.boxes is None:  # no text found
             return []
 
-        return [_box_area(corners, offset_x, offset_y, text)
+        return [_box_area(corners, offset_x, offset_y, text, scale)
                 for corners, text, confidence in zip(result.boxes, result.txts, result.scores)
                 if confidence >= min_confidence]

@@ -136,6 +136,9 @@
       output(type, CONDITION, "Boolean", HEXAGON, message0, args0, extra);
     const ops = options => ({type: "field_dropdown", name: "OP", options: options.map(o => [o, o])});
     const TEXTISH = ["Text", "Number"];
+    const variable = {type: "field_variable", name: "VAR", variable: "setting"};
+    const SETTING_TIP = 'A variable whose value is picked in "Settings", without editing the macro. ' +
+                        "A comment on this block shows there as help";
 
     Blockly.common.defineBlocksWithJsonArray([
       {type: "m_start", message0: "when macro plays", nextStatement: null, style: "start_blocks",
@@ -154,6 +157,12 @@
       statement("m_wait_until", WAIT, "wait until %1 for up to %2 ms",
                 [slot("COND", "Boolean"), number("MS", 10000, {min: 0})], {inputsInline: true}),
 
+      ...[["number", number("VALUE", 0)], ["text", text("VALUE", "")],
+          ["bool", {type: "field_checkbox", name: "VALUE", checked: true}]].map(([kind, value]) =>
+        statement(`m_setting_${kind}`, VARIABLE, "setting %1 starts as %2", [variable, value], {tooltip: SETTING_TIP})),
+      statement("m_setting_position", VARIABLE, "setting %1 starts as x %2 y %3",
+                [variable, number("X", 0), number("Y", 0)], {tooltip: SETTING_TIP}),
+
       statement("m_run", CONTROL, "run macro %1", [macro]),
       statement("m_if", CONTROL, "if %1 then", [slot("COND", "Boolean")],
                 {message1: "%1", args1: [stack("THEN")]}),
@@ -171,6 +180,8 @@
       condition("m_button_visible", "button %1 on screen", [button]),
       condition("m_number", "number in %1 %2 %3", [area, ops(["==", "!=", "<", "<=", ">", ">="]), number("VALUE", 0)]),
       condition("m_text", "text in %1 %2 %3", [area, ops(["contains", "equals"]), text("VALUE", "")]),
+      condition("m_compare", "%1 %2 %3", [slot("A", TEXTISH), ops(["==", "!=", "<", "<=", ">", ">="]), slot("B", TEXTISH)],
+                {inputsInline: true}),
       condition("m_and", "%1 and %2", [slot("A", "Boolean"), slot("B", "Boolean")], {inputsInline: true}),
       condition("m_or", "%1 or %2", [slot("A", "Boolean"), slot("B", "Boolean")], {inputsInline: true}),
       condition("m_not", "not %1", [slot("A", "Boolean")]),
@@ -303,6 +314,8 @@
   const shadow = (type, fields) => ({shadow: {type, ...(fields && {fields})}});
   const category = (name, colour, contents) => ({kind: "category", name, colour, contents});
 
+  const SETTING_KINDS = {number: "number", text: "text", bool: "yes/no", position: "position"};
+
   const TOOLBOX = {
     kind: "categoryToolbox",
     contents: [
@@ -332,6 +345,7 @@
         block("m_button_visible"),
         block("m_number"),
         block("m_text"),
+        block("m_compare", {B: shadow("m_numval")}),
         block("m_and"),
         block("m_or"),
         block("m_not"),
@@ -348,9 +362,11 @@
         block("m_textval"),
         block("m_numval"),
       ]),
+      category("Settings", VARIABLE, Object.entries(SETTING_KINDS).map(([kind, name]) =>
+        ({kind: "button", text: `New ${name} setting...`, callbackkey: `new_setting_${kind}`}))),
       {kind: "category", name: "Variables", colour: VARIABLE, custom: "VARIABLE"},
     ],
   };
 
-  Object.assign(exports, {defineMacroBlocks, relabelOnMove, TOOLBOX});
+  Object.assign(exports, {defineMacroBlocks, relabelOnMove, TOOLBOX, SETTING_KINDS});
 })(typeof module !== "undefined" ? module.exports : window);

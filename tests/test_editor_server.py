@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import macroapp.game_profile as gameProfile
+import macroapp.paths as paths
 import macroapp.ui.editor_server as server
 from macroapp.game_profile import GameProfile
 from macroapp.vision.area import Area, AreaType
@@ -32,7 +33,8 @@ class EditorTest(unittest.TestCase):
         self.macros = Path(tmp.name) / "macros"
         (self.macros / "tower").mkdir(parents=True)
         for patcher in (mock.patch.object(server, "MACROS_DIR", self.macros),
-                        mock.patch.object(gameProfile, "MEMORY_DIR", Path(tmp.name) / "memory")):
+                        mock.patch.object(gameProfile, "MEMORY_DIR", Path(tmp.name) / "memory"),
+                        mock.patch.object(paths, "SETTINGS_DIR", Path(tmp.name) / "settings")):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -96,6 +98,43 @@ class TestFiles(EditorTest):
             "]",
         ]))
         self.assertEqual(server.format_json([], expand=True), "[]")
+
+
+class TestSettings(EditorTest):
+    def setUp(self):
+        super().setUp()
+        server.save_macro("tower", "place", [
+            {"type": "setting", "kind": "position", "name": "spot", "default": [1, 2]}])
+        server.save_macro("tower", "main", [
+            {"type": "setting", "kind": "number", "name": "money", "default": 500, "comment": "to place"},
+            {"type": "if", "condition": {"condition": "always"}, "then": [{"type": "run", "macro": "place"}]}])
+
+    def values(self):
+        return {(s["macro"], s["name"]): s["value"] for s in server.settings("tower", "main")}
+
+    def pick(self, value, macro="main", name="money", kind="number"):
+        server.save_settings("tower", [{"macro": macro, "name": name, "kind": kind, "value": value}])
+
+    def test_lists_settings_of_the_macros_it_runs_too(self):
+        self.assertEqual(server.settings("tower", "main")[0], {
+            "macro": "main", "name": "money", "kind": "number", "default": 500, "value": 500,
+            "comment": "to place"})
+        self.assertEqual(self.values(), {("main", "money"): 500, ("place", "spot"): (1, 2)})
+
+    def test_pick_then_back_to_the_default(self):
+        self.pick(800)
+        self.pick([30, 40], "place", "spot", "position")
+        self.assertEqual(self.values(), {("main", "money"): 800, ("place", "spot"): (30, 40)})
+        self.pick(None)
+        self.assertEqual(self.values()[("main", "money")], 500)
+
+    def test_wrong_value_saves_nothing(self):
+        for value in ("lots", True, {"reporter": "var", "name": "x"}):
+            with self.assertRaises(ValueError):
+                self.pick(value)
+        with self.assertRaises(LookupError):
+            self.pick(1, macro="../main")
+        self.assertEqual(self.values()[("main", "money")], 500)
 
 
 class TestMemory(EditorTest):

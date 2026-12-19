@@ -32,6 +32,13 @@ and to change what the game's memory (data/memory/<game>.json) knows:
                                        macro file. Answers {"window": {"x", "y"}, "found":
                                        [{"x", "y"} in the window, or {"error"}]}
 
+and the settings of macros (see macro/settings.py):
+
+    GET  /api/settings?game=G&name=N   the settings of the macro and of those it runs:
+                                       [{"macro", "name", "kind", "default", "value", "comment"}]
+    POST /api/settings?game=G          body: [{"macro", "name", "kind", "value"}], the picked
+                                       values; null goes back to the default
+
 It only answers this computer, and only to the page itself (see _allowed).
 """
 import base64
@@ -44,6 +51,7 @@ from urllib.parse import parse_qs, urlparse
 
 from macroapp.game_profile import GameProfile
 from macroapp.macro.compiler import compile_file
+from macroapp.macro.settings import load_picked, save_picked, setting_from_entry, setting_value
 from macroapp.paths import MACROS_DIR
 from macroapp.vision.area import Area, AreaType
 
@@ -105,6 +113,52 @@ def save_macro(game, name, entries):
     except ValueError as error:
         return {"error": str(error), "commands": None}
     return {"error": None, "commands": len(commands)}
+
+
+def settings(game, name):
+    """The settings in a macro and in those it runs, in the order they play."""
+    picked = load_picked(game)
+    found, opened = {}, set()
+
+    def look(macro, value):
+        if isinstance(value, list):
+            for item in value:
+                look(macro, item)
+        elif isinstance(value, dict) and value.get("type") == "setting":
+            setting, now = setting_from_entry(value, picked.get(macro, {}))
+            found.setdefault((macro, setting), {
+                "macro": macro, "name": setting, "kind": value["kind"], "default": value["default"],
+                "value": now.value, "comment": value.get("comment", "")})
+        elif isinstance(value, dict) and value.get("type") == "run":
+            look_in(value.get("macro"))
+        elif isinstance(value, dict):
+            look(macro, list(value.values()))
+
+    def look_in(macro):
+        if macro not in opened:
+            opened.add(macro)
+            look(macro, load_macro(game, macro))
+
+    look_in(name)
+    return list(found.values())
+
+
+def save_settings(game, body):
+    if not isinstance(body, list) or not all(isinstance(item, dict) for item in body):
+        raise ValueError("send a list of settings")
+    picked = load_picked(game)
+    for item in body:
+        macro, name = item.get("macro"), item.get("name")
+        load_macro(game, macro)  # it has to exist
+        if not isinstance(name, str) or not name:
+            raise ValueError("a setting needs a name")
+        values = picked.setdefault(macro, {})
+        if item.get("value") is None:
+            values.pop(name, None)
+        else:
+            values[name] = setting_value(item.get("kind"), item["value"]).value
+    save_picked(game, {macro: values for macro, values in picked.items() if values})
+    return {"saved": len(body)}
 
 
 def _screen_and_name(body):
@@ -268,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                 return capture()
             case "/api/window":
                 return window_size()
+            case "/api/settings":
+                return settings(query["game"], query["name"])
             case "/api/spots":
                 return spots(query["game"])
         name = "index.html" if path == "/" else path.lstrip("/")
@@ -292,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                 return forget(query["game"], body)
             case "/api/resize":
                 return resize(body)
+            case "/api/settings":
+                return save_settings(query["game"], body)
             case "/api/where":
                 return where(query["game"], body)
         raise LookupError(f"nothing at {path}")

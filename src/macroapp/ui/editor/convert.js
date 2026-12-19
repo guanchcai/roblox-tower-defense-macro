@@ -6,7 +6,8 @@
 //   fixed   the keys every entry for it has, e.g. {type: "tap"}
 //   when    (optional) tells apart blocks with the same fixed keys
 //   fields  block field -> entry key. ["screen", "button"] is one dropdown
-//           whose value is "screen/button"
+//           whose value is "screen/button". "default.0" is the first item of
+//           entry.default
 //   values  block input -> [entry key, the shadow block left in the slot when
 //           it's empty]. "of.0" is the first item of entry.of
 //   conds   block input -> entry key holding a condition
@@ -29,6 +30,11 @@
     {block: "m_wait", fixed: {type: "wait"}, fields: {MS: "duration"}},
     {block: "m_wait_until", fixed: {type: "wait_until"}, fields: {MS: "max_duration"}, flat: "COND"},
     {block: "variables_set", fixed: {type: "set"}, fields: {VAR: "name"}, values: {VALUE: ["value", "m_textval"]}},
+    {block: "m_setting_number", fixed: {type: "setting", kind: "number"}, fields: {VAR: "name", VALUE: "default"}},
+    {block: "m_setting_text", fixed: {type: "setting", kind: "text"}, fields: {VAR: "name", VALUE: "default"}},
+    {block: "m_setting_bool", fixed: {type: "setting", kind: "bool"}, fields: {VAR: "name", VALUE: "default"}},
+    {block: "m_setting_position", fixed: {type: "setting", kind: "position"},
+     fields: {VAR: "name", X: "default.0", Y: "default.1"}},
     {block: "m_run", fixed: {type: "run"}, fields: {MACRO: "macro"}},
     {block: "m_if", fixed: {type: "if"}, when: e => !e.else || !e.else.length,
      conds: {COND: "condition"}, stmts: {THEN: "then"}},
@@ -43,6 +49,8 @@
     {block: "m_button_visible", fixed: {condition: "button_visible"}, fields: {BUTTON: ["screen", "button"]}},
     {block: "m_number", fixed: {condition: "number"}, fields: {AREA: ["screen", "area"], OP: "op", VALUE: "value"}},
     {block: "m_text", fixed: {condition: "text"}, fields: {AREA: ["screen", "area"], OP: "op", VALUE: "value"}},
+    {block: "m_compare", fixed: {condition: "compare"}, fields: {OP: "op"}, values: {A: ["of.0"], B: ["of.1", "m_numval"]}},
+    {block: "variables_get", fixed: {reporter: "var"}, fields: {VAR: "name"}},
     {block: "m_and", fixed: {condition: "and"}, conds: {A: "of.0", B: "of.1"}},
     {block: "m_or", fixed: {condition: "or"}, conds: {A: "of.0", B: "of.1"}},
     {block: "m_not", fixed: {condition: "not"}, conds: {A: "of"}},
@@ -202,9 +210,9 @@
       } else if (Array.isArray(key)) {
         fields[name] = key.map(k => entry[k] ?? (k === "screen" ? ctx.screen : null) ?? "").join("/");
         key.forEach(k => used.add(k));
-      } else if (entry[key] !== undefined) {
-        fields[name] = entry[key];
-        used.add(key);
+      } else if (get(entry, key) !== undefined) {
+        fields[name] = get(entry, key);
+        used.add(topKey(key));
       }
     }
     for (const [name, [path, shadow]] of Object.entries(spec.values || {})) {
@@ -267,8 +275,14 @@
       case "m_raw_value":
         try { return JSON.parse(f.JSON); } catch { return f.JSON; }
       case "m_textval": return f.TEXT;
-      case "m_numval": return f.NUM;
+      case "m_numval":
+      case "math_number": return f.NUM;
       case "m_posval": return [f.X, f.Y];
+      case "math_change": {  // Blockly's own "change x by n": saved as set x to x + n
+        const name = ctx.names.get(f.VAR && f.VAR.id) ?? "";
+        return {type: "set", name, value: {reporter: "add", of: [
+          {reporter: "var", name}, inputValue((block.inputs || {}).DELTA, ctx) ?? 0]}};
+      }
     }
     const spec = BY_BLOCK[block.type];
     const inputs = block.inputs || {};
@@ -286,7 +300,7 @@
           if (k !== "screen" || parts[i] !== ctx.screen) entry[k] = parts[i] ?? "";
         });
       } else if (f[name] !== undefined) {
-        entry[key] = f[name];
+        set(entry, key, f[name]);
       }
     }
     for (const [name, [path]] of Object.entries(spec.values || {})) {

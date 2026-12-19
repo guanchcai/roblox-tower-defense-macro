@@ -360,10 +360,13 @@ async function showSpots() {
 
 // ------------------------------------------------ where a position is
 
+const hasXY = block => Boolean(block.getField("X") && block.getField("Y"));
+
 // The position block a right-click on `block` is about: the block itself, or
-// what a "click" block clicks
+// what a "click" block clicks. Blocks with an x and a y of their own count
 function positionBlock(block) {
   if (block.type === "m_click_at") return block.getInputTargetBlock("AT");
+  if (hasXY(block)) return block;
   const check = block.outputConnection && block.outputConnection.getCheck();
   return check && check.includes("Position") ? block : null;
 }
@@ -377,29 +380,38 @@ Blockly.ContextMenuRegistry.registry.register({
   callback: scope => run(showPosition)(positionBlock(scope.block)),
 });
 
-// Shows on a picture of Roblox where a position block clicks, worked out as
-// the macro would now. For "a + b" it also shows where a is and the offset b
-// from it. If what moves the click is a fixed "x y" block, clicking the
-// picture moves the click there by changing that block
+// Shows where a position block clicks. For "a + b", clicking the picture
+// changes b; for a block with an x and a y, it changes those
 async function showPosition(block) {
-  const NS = "http://www.w3.org/2000/svg";
-  const image = $("whereImage"), marks = $("whereMarks");
   const variables = workspace.getVariableMap().getAllVariables().map(v => ({id: v.getId(), name: v.getName()}));
-  const entryOf = b => valueToEntry(Blockly.serialization.blocks.save(b, {addNextBlocks: false}), variables);
+  const entryOf = b => hasXY(b) ? [b.getFieldValue("X"), b.getFieldValue("Y")]
+    : valueToEntry(Blockly.serialization.blocks.save(b, {addNextBlocks: false}), variables);
   const isAdd = block.type === "m_add_position";
   const start = isAdd && block.getInputTargetBlock("A");
   if (isAdd && !start) throw new Error('Put a position in the first slot of the "+" first');
   const fixed = isAdd ? block.getInputTargetBlock("B") : block;
-  const movable = fixed && fixed.type === "m_posval" ? fixed : null;
+  const move = fixed && hasXY(fixed) ? (x, y) => {
+    fixed.setFieldValue(x, "X");
+    fixed.setFieldValue(y, "Y");
+  } : null;
+  await showPoint(() => isAdd ? [entryOf(start), entryOf(block)] : [entryOf(block)], move);
+}
+
+// Shows a position on a picture of Roblox, worked out as the macro would now.
+// `entries` gives [position], or [a, a + b] to also show where a is and the
+// offset b from it. If there's a `move`, clicking the picture calls it with
+// the new x and y of the position, or of the offset
+async function showPoint(entries, move) {
+  const NS = "http://www.w3.org/2000/svg";
+  const image = $("whereImage"), marks = $("whereMarks");
   let shot, corner, base, target;  // base: where a is, for "a + b"
 
   async function look() {
     show("Looking for it on Roblox...");
-    const entries = isAdd ? [entryOf(start), entryOf(block)] : [entryOf(block)];
     let found;
     [shot, {window: corner, found}] = await Promise.all([api("/api/capture", {}),
-                                                 api("/api/where", {game: open.game}, entries)]);
-    [base, target] = isAdd ? found : [null, found[0]];
+                                                 api("/api/where", {game: open.game}, entries())]);
+    [target, base] = [...found].reverse();
     $("where").hidden = false;
     await new Promise((resolve, reject) => {  // drawn once it's shown, to know its size
       image.onload = resolve;
@@ -443,25 +455,130 @@ async function showPosition(block) {
     const notes = [];
     if (base && base.error) notes.push(`Couldn't work out where it starts: ${base.error}.`);
     else if (target.error) notes.push(`Couldn't work out where it clicks: ${target.error}.`);
-    if (movable && (!isAdd || has(base))) notes.push("Click the picture to move the click there.");
+    if (move && !(base && base.error)) notes.push("Click the picture to move the click there.");
     $("whereNote").textContent = notes.join(" ");
-    $("whereStage").className = movable ? "movable" : "";
+    $("whereStage").className = move ? "movable" : "";
   }
 
   image.onclick = event => {
-    if (!movable || (isAdd && !has(base))) return;
+    if (!move || (base && base.error)) return;
     const rect = image.getBoundingClientRect();
     const scale = shot.width / rect.width;
     target = {x: round((event.clientX - rect.left) * scale), y: round((event.clientY - rect.top) * scale)};
     // an offset is from a; a fixed position is on the screen, not in the window
-    const [dx, dy] = isAdd ? [base.x, base.y] : [-corner.x, -corner.y];
-    movable.setFieldValue(target.x - round(dx), "X");
-    movable.setFieldValue(target.y - round(dy), "Y");
+    const [dx, dy] = base ? [base.x, base.y] : [-corner.x, -corner.y];
+    move(target.x - round(dx), target.y - round(dy));
     draw();
   };
   $("whereAgain").onclick = run(look);
   $("whereClose").onclick = () => { $("where").hidden = true; };
   await look();
+}
+
+// ------------------------------------------------ settings
+
+// The toolbox's "New ... setting" buttons: add a setting block at the top of
+// the macro, under the other settings
+async function newSetting(kind) {
+  if (!open) throw new Error("Open a macro first");
+  const name = ask(`Name of the new ${SETTING_KINDS[kind]} setting (e.g. money to place):`);
+  if (!name) return;
+  const isSetting = block => Boolean(block) && block.type.startsWith("m_setting_");
+  const variables = workspace.getVariableMap();
+  const variable = variables.getVariable(name) || variables.createVariable(name);
+  if (workspace.getAllBlocks(false).some(b => isSetting(b) && b.getFieldValue("VAR") === variable.getId())) {
+    throw new Error(`There's already a setting called ${name}`);
+  }
+  let above = workspace.getTopBlocks().find(block => block.type === "m_start");
+  while (isSetting(above.getNextBlock())) above = above.getNextBlock();
+  Blockly.Events.setGroup(true);  // one undo
+  try {
+    const block = Blockly.serialization.blocks.append(
+      {type: `m_setting_${kind}`, fields: {VAR: {id: variable.getId()}}}, workspace, {recordUndo: true});
+    above.nextConnection.connect(block.previousConnection);  // what was there goes under it
+  } finally {
+    Blockly.Events.setGroup(false);
+  }
+  show(`Added the setting ${name}. Use it from "Variables"; pick its value in "Settings" once the macro is saved`);
+}
+for (const kind of Object.keys(SETTING_KINDS)) {
+  workspace.registerButtonCallback(`new_setting_${kind}`, run(() => newSetting(kind)));
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Like run, for buttons in the settings window: the status line is behind it
+function settingsRun(action) {
+  return async () => {
+    $("settingsNote").textContent = "";
+    try {
+      await action();
+    } catch (error) {
+      $("settingsNote").textContent = error.message;
+    }
+  };
+}
+
+// The inputs for a setting's value: {elements, get, set}. get() throws if
+// what's typed isn't a value
+function settingInput({name, kind}) {
+  const input = type => Object.assign(document.createElement("input"), {type, step: "any"});
+  const numberIn = field => {
+    if (Number.isNaN(field.valueAsNumber)) throw new Error(`${name} needs a number`);
+    return field.valueAsNumber;
+  };
+  if (kind === "position") {
+    const [x, y] = [input("number"), input("number")];
+    const set = value => { [x.value, y.value] = value; };
+    const get = () => [numberIn(x), numberIn(y)];
+    const pick = Object.assign(document.createElement("button"), {textContent: "Pick on Roblox"});
+    pick.onclick = settingsRun(() => showPoint(() => [get()], (...to) => set(to)));
+    return {elements: ["x ", x, " y ", y, " ", pick], get, set};
+  }
+  const field = input({number: "number", text: "text", bool: "checkbox"}[kind]);
+  if (kind === "bool") return {elements: [field], get: () => field.checked, set: value => { field.checked = value; }};
+  return {elements: [field], get: () => kind === "number" ? numberIn(field) : field.value,
+          set: value => { field.value = value; }};
+}
+
+// Picks values for the settings of the open macro and of those it runs. They're
+// saved apart from the macro, which keeps its defaults
+async function showSettings() {
+  if (!open) return;
+  const {game: gameName, name: opened} = open;
+  const found = await api("/api/settings", {game: gameName, name: opened});
+  const unsaved = changed ? "The macro has unsaved changes: new settings show here once it's saved." : "";
+  if (!found.length) {
+    return show(unsaved || 'This macro has no settings yet: add one from "Settings" in the toolbox');
+  }
+  const rows = found.map(setting => {
+    const input = settingInput(setting);
+    input.set(setting.value);
+    const label = document.createElement("div"), value = document.createElement("div");
+    label.textContent = setting.macro === opened ? setting.name : `${setting.name} (${setting.macro})`;
+    if (setting.comment) label.append(Object.assign(document.createElement("small"), {textContent: setting.comment}));
+    value.append(...input.elements);
+    const shownDefault = {bool: v => (v ? "yes" : "no"), position: v => v.join(", ")}[setting.kind] || String;
+    const reset = Object.assign(document.createElement("button"),
+                                {textContent: `Default: ${shownDefault(setting.default)}`});
+    reset.onclick = () => input.set(setting.default);
+    return {setting, input, cells: [label, value, reset]};
+  });
+  $("settingsName").textContent = `Settings of ${opened}`;
+  $("settingsNote").textContent = unsaved;
+  $("settingsRows").replaceChildren(...rows.flatMap(row => row.cells));
+  const close = () => { $("settingsBox").hidden = true; };
+  $("settingsCancel").onclick = close;
+  $("settingsSave").onclick = settingsRun(async () => {
+    const picked = rows.map(({setting: {macro, name, kind, default: start}, input}) => {
+      const value = input.get();
+      return {macro, name, kind, value: same(value, start) ? null : value};  // null: follow the default
+    });
+    await api("/api/settings", {game: gameName}, picked);
+    close();
+    show(`Saved the settings of ${opened}`);
+  });
+  $("settingsBox").hidden = false;
 }
 
 // ------------------------------------------------ macros
@@ -489,6 +606,7 @@ $("macro").addEventListener("change", run(async () => {
   await openMacro($("game").value, $("macro").value);
 }));
 $("new").addEventListener("click", run(newMacro));
+$("settings").addEventListener("click", run(showSettings));
 $("spots").addEventListener("click", run(showSpots));
 $("resize").addEventListener("click", run(toMacroSize));
 window.addEventListener("focus", run(showWindowSize));  // back from resizing Roblox

@@ -26,8 +26,8 @@ class ConditionAnd(Condition):
     def from_entry(cls, entry, game):
         return cls(*_two_parts(entry, game))
 
-    def is_met(self):
-        return self.left.is_met() and self.right.is_met()
+    def is_met(self, variables=None):
+        return self.left.is_met(variables) and self.right.is_met(variables)
 
     def __str__(self):
         return f"({self.left} and {self.right})"
@@ -43,8 +43,8 @@ class ConditionOr(Condition):
     def from_entry(cls, entry, game):
         return cls(*_two_parts(entry, game))
 
-    def is_met(self):
-        return self.left.is_met() or self.right.is_met()
+    def is_met(self, variables=None):
+        return self.left.is_met(variables) or self.right.is_met(variables)
 
     def __str__(self):
         return f"({self.left} or {self.right})"
@@ -62,8 +62,8 @@ class ConditionNot(Condition):
             raise ValueError('"not" needs "of": one condition')
         return cls(_parse(part, game))
 
-    def is_met(self):
-        return not self.cond.is_met()
+    def is_met(self, variables=None):
+        return not self.cond.is_met(variables)
 
     def __str__(self):
         return f"not {self.cond}"

@@ -6,6 +6,7 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "if",           "condition": C, "then": [...], "else": [...]}   ("else" optional)
     {"type": "repeat_until", "condition": C, "do": [...]}
     {"type": "screen",       "screen": "lobby", "do": [...]}
+    {"type": "setting",      "kind": "number", "name": "money", "default": 500}   (see settings.py)
 
 C is a condition object, e.g. {"condition": "button_visible", "screen": "lobby",
 "button": "play"} (see condition_registry). repeat_until checks C before each
@@ -26,9 +27,11 @@ wherever it ends up in the list:
 """
 import json
 
-from macroapp.macro.command import Command, CommandType, Jump, JumpIfNot, commands_from_dict
+from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Jump, JumpIfNot, SetVar,
+                                    commands_from_dict)
 from macroapp.macro.condition_registry import condition_from_entry
 from macroapp.macro.logical_operations import ConditionNot
+from macroapp.macro.settings import load_picked, setting_from_entry
 
 
 class _Located(ValueError):
@@ -111,6 +114,10 @@ def _compile_entry(entry, game_folder, name, chain, where):
                 raise ValueError('"screen" needs "screen": the name of the screen')
             inside = {**entry, "do": _on_screen(entry.get("do"), screen)}
             return _block(inside, "do", game_folder, name, chain, where)
+
+        case "setting":
+            variable, value = setting_from_entry(entry, load_picked(game).get(name, {}))
+            return [Command(CommandType.SET, SetVar(variable, value, DEFAULT_FIND_MS))]
 
         case "repeat_until":
             condition = _condition(entry, game)

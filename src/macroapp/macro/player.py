@@ -387,10 +387,12 @@ class MacroPlayer():
 
     def _check(self, task: Task):
         """What the worker runs: a set's reporter, or a condition's is_met."""
+        variables = dict(task.variables)
         if task.setting is not None:
-            reporter, variables = task.setting.reporter, dict(task.variables)
+            reporter = task.setting.reporter
             return lambda: reporter.report(variables)
-        return (task.jump.condition if task.jump is not None else task.wait.condition).is_met
+        condition = task.jump.condition if task.jump is not None else task.wait.condition
+        return lambda: condition.is_met(variables)
 
     def _start_check(self, task):
         """Queues up response listener on condition checks"""

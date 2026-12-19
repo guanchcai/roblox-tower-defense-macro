@@ -18,7 +18,9 @@ class Condition:
     def from_entry(cls, entry, game):
         return cls()
 
-    def is_met(self):
+    def is_met(self, variables=None):
+        """Whether it's met now. `variables` is a copy of the macro's variables,
+        for the conditions that use them (see value_conditions.py)."""
         return True
 
     def __str__(self):
@@ -107,7 +109,7 @@ class FindText(Condition):
         shared_reader()
         return cls(game, screen, button)
 
-    def is_met(self):
+    def is_met(self, variables=None):
         self.found = None
         if self._first_check is None:
             self._first_check = time.monotonic()
@@ -282,7 +284,7 @@ class ReadArea(Condition):
         """Whether the boxes read (left to right; their text is in last_read) meet it."""
         raise NotImplementedError
 
-    def is_met(self):
+    def is_met(self, variables=None):
         boxes = read_readable(self.game, self.screen, self.area)
         if boxes is None:
             return False  # not open or minimised

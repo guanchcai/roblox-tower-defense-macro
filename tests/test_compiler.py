@@ -38,7 +38,7 @@ class Scripted(Condition):
     def from_entry(cls, entry, game):
         return cls(entry["answers"])
 
-    def is_met(self):
+    def is_met(self, variables=None):
         self.calls += 1
         return self.answers[min(self.calls, len(self.answers)) - 1]
 

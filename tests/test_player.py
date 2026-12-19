@@ -36,7 +36,7 @@ class TrueAfter(Condition):
         self.seconds = seconds
         self.first = None
 
-    def is_met(self):
+    def is_met(self, variables=None):
         if self.first is None:
             self.first = time.monotonic()
         return time.monotonic() - self.first >= self.seconds
@@ -49,14 +49,14 @@ class Never(Condition):
         self.check_seconds = check_seconds
         self.calls = 0
 
-    def is_met(self):
+    def is_met(self, variables=None):
         self.calls += 1
         time.sleep(self.check_seconds)
         return False
 
 
 class Raises(Condition):
-    def is_met(self):
+    def is_met(self, variables=None):
         raise ValueError("screen read failed")
 
 
@@ -72,7 +72,7 @@ class FoundAfter(Condition):
         self.first = None
         self.found = None
 
-    def is_met(self):
+    def is_met(self, variables=None):
         if self.first is None:
             self.first = time.monotonic()
         time.sleep(self.check_seconds)
@@ -542,7 +542,7 @@ class Answers(Condition):
         self.check_seconds = check_seconds
         self.calls = 0
 
-    def is_met(self):
+    def is_met(self, variables=None):
         self.calls += 1
         time.sleep(self.check_seconds)
         return self.answers[min(self.calls, len(self.answers)) - 1]

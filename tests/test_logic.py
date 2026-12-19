@@ -24,7 +24,7 @@ class Fixed(Condition):
         self.name = name
         self.checks = 0
 
-    def is_met(self):
+    def is_met(self, variables=None):
         self.checks += 1
         return self.answer
 

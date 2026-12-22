@@ -1,10 +1,10 @@
-"""Tests for the block editor's server: listing, loading and saving macros.
+"""Tests for the app's server: macro files, settings, memory and playing.
 
 Run with:
     python tests/test_editor_server.py
 
-Macros and memory are written to a temporary folder. The page's own code
-(ui/editor/*.js) isn't tested here.
+Macros and memory are written to a temporary folder. The pages' own code
+(ui/app/*.js, ui/editor/*.js) isn't tested here.
 """
 import base64
 import json
@@ -32,7 +32,9 @@ class EditorTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.macros = Path(tmp.name) / "macros"
         (self.macros / "tower").mkdir(parents=True)
+        self.trash = Path(tmp.name) / "trash"
         for patcher in (mock.patch.object(server, "MACROS_DIR", self.macros),
+                        mock.patch.object(server, "TRASH_DIR", self.trash),
                         mock.patch.object(gameProfile, "MEMORY_DIR", Path(tmp.name) / "memory"),
                         mock.patch.object(paths, "SETTINGS_DIR", Path(tmp.name) / "settings")):
             patcher.start()
@@ -55,6 +57,7 @@ class TestFiles(EditorTest):
         self.assertEqual(server.games(), ["tower"])
         self.assertEqual(server.game_info("tower"), {
             "macros": ["dungeon1/place", "main"],
+            "folders": ["dungeon1", "primitive"],  # every game gets a primitive folder
             "buttons": [["lobby", "play"]],
             "readables": [["in_game", "coins"]],
         })
@@ -74,8 +77,32 @@ class TestFiles(EditorTest):
     def test_save_then_load(self):
         entries = [{"type": "tap", "key": "e"}, {"type": "wait", "duration": 100}]
         self.assertEqual(server.save_macro("tower", "dungeon2/start", entries),
-                         {"error": None, "commands": 4})
+                         {"error": None, "commands": 4, "size": None})
         self.assertEqual(server.load_macro("tower", "dungeon2/start"), entries)
+
+    def test_positions_are_saved_with_the_size_they_are_of(self):
+        click = {"type": "click", "x": 5, "y": 5}
+        def save(name, entries, now=None):
+            with mock.patch.object(server, "window_size", return_value={"width": now and now[0],
+                                                                        "height": now and now[1]}):
+                return server.save_macro("tower", name, entries)
+        self.assertEqual(save("place", [click], (1280, 720))["size"], "1280x720")  # Roblox's now
+        self.assertEqual(server.load_macro("tower", "place"),
+                         [click, {"type": "made_at", "size": "1280x720"}])
+        save("place", [click, click], (1920, 1080))  # the editor doesn't send it: it keeps its own
+        self.assertEqual(server.load_macro("tower", "place")[-1], {"type": "made_at", "size": "1280x720"})
+        self.assertEqual(save("place", [{"type": "tap", "key": "e"}])["size"], None)  # no positions
+        self.assertEqual(server.load_macro("tower", "place"), [{"type": "tap", "key": "e"}])
+        self.assertIn("Roblox isn't open", save("place", [click])["error"])
+        self.assertEqual(server.load_macro("tower", "place"), [click])
+
+        save("place", [click], (1280, 720))
+        self.assertEqual(server.macro_size("tower", "place"), {"size": "1280x720"})
+        result = save("main", [{"type": "run", "macro": "place"}])  # made at what it runs at
+        self.assertEqual((result["error"], result["size"]), (None, "1280x720"))
+        save("other", [click], (1920, 1080))
+        result = save("main", [{"type": "run", "macro": "place"}, {"type": "run", "macro": "other"}])
+        self.assertIn("the same window size", result["error"])
 
     def test_save_says_what_wont_play(self):
         result = server.save_macro("tower", "main", [{"type": "tap", "key": "e"},
@@ -98,6 +125,94 @@ class TestFiles(EditorTest):
             "]",
         ]))
         self.assertEqual(server.format_json([], expand=True), "[]")
+
+
+class TestFolders(EditorTest):
+    def setUp(self):
+        super().setUp()
+        self.write("shared/dc", [{"type": "event", "condition": {"condition": "always"}, "do": []}])
+        self.write("summer/round", [{"type": "setting", "kind": "number", "name": "wave", "default": 3}])
+        self.write("summer/main", [{"type": "use_events", "macro": "shared/dc"}, {"type": "run", "macro": "round"}])
+        self.write("other", [{"type": "if", "condition": {"condition": "always"},
+                              "then": [{"type": "run", "macro": "summer/round"}]}])
+
+    def test_who_runs_a_macro(self):
+        self.assertEqual(server.users("tower", "summer/round"), ["other", "summer/main"])
+        self.assertEqual(server.users("tower", "shared/dc"), ["summer/main"])
+        self.assertEqual(server.users("tower", "other"), [])
+
+    def test_settings_of_macros_it_runs_from_its_folder(self):
+        self.assertEqual([(s["macro"], s["name"]) for s in server.settings("tower", "summer/main")],
+                         [("summer/round", "wave")])
+
+    def test_rename_takes_its_settings_along(self):
+        server.save_settings("tower", [{"macro": "summer/round", "name": "wave", "kind": "number", "value": 5}])
+        info = server.rename_macro("tower", "summer/round", {"to": " later/round/ "})
+        self.assertIn("later/round", info["macros"])
+        self.assertNotIn("summer/round", info["macros"])
+        self.assertEqual(server.settings("tower", "later/round")[0]["value"], 5)
+        with self.assertRaisesRegex(ValueError, "already a macro"):
+            server.rename_macro("tower", "other", {"to": "summer/main"})
+        with self.assertRaises(LookupError):
+            server.rename_macro("tower", "summer/round", {"to": "x"})
+
+    def test_delete_moves_it_to_the_trash(self):
+        info = server.delete_macro("tower", "shared/dc")
+        self.assertNotIn("shared/dc", info["macros"])
+        self.assertIn("shared", info["folders"])  # an empty folder stays
+        [trashed] = (self.trash / "tower" / "shared").iterdir()
+        self.assertTrue(trashed.name.startswith("dc "))
+        with self.assertRaises(LookupError):
+            server.delete_macro("tower", "shared/dc")
+
+    def test_new_game_has_a_primitive_folder(self):
+        self.assertEqual(server.new_game({"name": " dungeons "}), ["dungeons", "tower"])
+        self.assertEqual(server.game_info("dungeons")["folders"], ["primitive"])
+        for name, message in (("tower", "already a game"), ("a/b", "without"), ("", "without")):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                server.new_game({"name": name})
+
+    def test_new_folder(self):
+        info = server.new_folder("tower", {"name": "winter/shared/"})
+        self.assertEqual(info["folders"], ["primitive", "shared", "summer", "winter", "winter/shared"])
+        with self.assertRaisesRegex(ValueError, "already a folder"):
+            server.new_folder("tower", {"name": "summer"})
+        with self.assertRaises(LookupError):
+            server.new_folder("tower", {"name": "../outside"})
+
+    def test_rename_folder_takes_its_macros_and_settings(self):
+        server.save_settings("tower", [{"macro": "summer/round", "name": "wave", "kind": "number", "value": 5}])
+        info = server.rename_folder("tower", "summer", {"to": "events/summer"})
+        self.assertEqual(info["macros"], ["events/summer/main", "events/summer/round", "other", "shared/dc"])
+        self.assertEqual(server.settings("tower", "events/summer/round")[0]["value"], 5)
+        with self.assertRaisesRegex(ValueError, "inside itself"):
+            server.rename_folder("tower", "events", {"to": "events/inner"})
+        with self.assertRaisesRegex(ValueError, "already a folder"):
+            server.rename_folder("tower", "shared", {"to": "events"})
+
+    def test_delete_folder_moves_it_to_the_trash(self):
+        info = server.delete_folder("tower", "summer")
+        self.assertEqual(info["macros"], ["other", "shared/dc"])
+        [trashed] = (self.trash / "tower").iterdir()
+        self.assertEqual(sorted(path.name for path in trashed.iterdir()), ["main.json", "round.json"])
+
+    def test_primitive_folder_stays(self):
+        server.game_info("tower")
+        for action in (lambda: server.rename_folder("tower", "primitive", {"to": "x"}),
+                       lambda: server.delete_folder("tower", "primitive/")):
+            with self.assertRaisesRegex(ValueError, "primitive"):
+                action()
+        self.assertTrue((self.macros / "tower" / "primitive").is_dir())
+
+    def test_who_runs_macros_in_a_folder(self):
+        self.assertEqual(server.users("tower", "summer/"), ["other"])  # not summer/main: it's inside
+        self.assertEqual(server.users("tower", "shared/"), ["summer/main"])
+
+    def test_global_settings_are_those_of_primitive_macros(self):
+        self.write("primitive/place", [{"type": "setting", "kind": "text", "name": "tower", "default": "mage"},
+                                       {"type": "run", "macro": "summer/round"}])
+        self.assertEqual([(s["macro"], s["name"]) for s in server.global_settings("tower")],
+                         [("primitive/place", "tower")])
 
 
 class TestSettings(EditorTest):
@@ -207,6 +322,15 @@ class TestMemory(EditorTest):
             with self.assertRaisesRegex(LookupError, "couldn't see Roblox"):
                 server.capture()
 
+    def test_dock(self):
+        self.assertEqual(server.dock({"x": 0, "y": 40, "width": 800, "height": 600}), {"docked": False})
+        dock = mock.Mock()
+        with mock.patch.object(server, "_dock", dock):
+            server.dock({"x": 0, "y": 40.0, "width": 800, "height": 600, "behind": True})
+            dock.place.assert_called_with((0, 40, 800, 600), True)
+            self.assertEqual(server.dock(None), {"docked": True})
+            dock.place.assert_called_with(None, False)
+
     def test_where(self):
         server.add_button("tower", {"screen": "lobby", "name": "play", "text": "Play"})
         def seen(find):  # FindText.is_met: found where it was looked for
@@ -251,6 +375,9 @@ class TestHttp(EditorTest):
     def test_page_and_api(self):
         status, page = self.request("/")
         self.assertEqual(status, 200)
+        self.assertIn(b"app.js", page)
+        status, page = self.request("/editor/")
+        self.assertEqual(status, 200)
         self.assertIn(b"blockly", page)
         status, body = self.request("/api/macro?game=tower&name=main", [{"type": "tap", "key": "e"}])
         self.assertEqual((status, json.loads(body)["error"]), (200, None))
@@ -272,8 +399,22 @@ class TestHttp(EditorTest):
         self.assertEqual((status, json.loads(body)["error"]), (400, "missing ?game= in the address"))
 
     def test_only_the_page_files(self):
-        self.assertEqual(self.request("/editor.js")[0], 200)
-        self.assertEqual(self.request("/../editor_server.py")[0], 404)
+        self.assertEqual(self.request("/app.js")[0], 200)
+        self.assertEqual(self.request("/editor/editor.js")[0], 200)
+        for path in ("/editor.js", "/../editor_server.py", "/editor/../editor_server.py", "/ui_handler.py"):
+            self.assertEqual(self.request(path)[0], 404, path)
+
+    def test_playing(self):
+        status, body = self.request("/api/status")
+        self.assertEqual((status, json.loads(body)["state"]), (200, "idle"))
+        handler = mock.Mock()
+        handler.play.side_effect = ValueError("couldn't bring Roblox to the front")
+        handler.stop.return_value = {"state": "stopped"}
+        with mock.patch.object(server, "_ui", handler):
+            status, body = self.request("/api/play?game=tower&name=main", {})
+            self.assertEqual((status, json.loads(body)["error"]), (400, "couldn't bring Roblox to the front"))
+            handler.play.assert_called_once_with("tower", "main")
+            self.assertEqual(json.loads(self.request("/api/stop", {})[1]), {"state": "stopped"})
 
 
 if __name__ == "__main__":

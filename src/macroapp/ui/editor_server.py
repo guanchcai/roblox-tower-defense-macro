@@ -1,18 +1,38 @@
-"""The block editor for macro files: a web page made with Blockly (ui/editor/).
+"""The app: web pages served to the browser, and the API they use.
 
 Run with:
-    python -m macroapp.ui.editor_server
+    python -m macroapp      (or python -m macroapp.ui.editor_server)
 
-It opens the page in the browser. The page reads and saves the files in
-data/macros/<game>/ through this small API, and saving also compiles the
-file, so a mistake shows straight away instead of when the macro plays:
+It opens the app page (ui/app/) in its own window: Roblox on the left, kept
+there by ui/dock.py, and the macro files, their settings, and the block editor
+(ui/editor/, at /editor/, made with Blockly) on the right. With --no-window it
+only serves the pages, for a browser. The pages read and save the files in data/macros/<game>/
+through this small API, and saving also compiles the file, so a mistake shows
+straight away instead of when the macro plays:
 
     GET  /api/games                    ["anime_adventures", ...]
-    GET  /api/game?game=G              {"macros": [names], "buttons": [[screen, name]],
-                                        "readables": [[screen, name]]}
+    POST /api/new_game                 body: {"name"}: makes its folder, with the "primitive"
+                                       folder in it; answers like /api/games
+    GET  /api/game?game=G              {"macros": [names], "folders": ["summer", "summer/shared"],
+                                        "buttons": [[screen, name]], "readables": [[screen, name]]}
     GET  /api/macro?game=G&name=N      the file's list of entries
     POST /api/macro?game=G&name=N      body: the entries. Saves them, then answers
-                                       {"error": null or what's wrong, "commands": n}
+                                       {"error": null or what's wrong, "commands": n}.
+                                       One with positions is saved with the size it's made
+                                       at: the one it had, or Roblox's now
+    GET  /api/size?game=G&name=N       {"size": "WxH" it and what it runs are made at, or
+                                       null for any size} (see compiler.made_at)
+    GET  /api/users?game=G&name=N      the macros that run N or use its events (N "summer/":
+                                       those outside the folder running macros in it)
+    POST /api/rename?game=G&name=N     body: {"to": new name}. Moves it, and its picked
+                                       settings; answers like /api/game
+    POST /api/delete?game=G&name=N     moves it to data/trash/<game>/; answers like /api/game
+    POST /api/new_folder?game=G        body: {"name": "summer/shared"}; answers like /api/game
+    POST /api/rename_folder?game=G&name=F   body: {"to"}: moves it, its macros and their
+                                       picked settings; answers like /api/game
+    POST /api/delete_folder?game=G&name=F   moves it to the trash; answers like /api/game
+
+The "primitive" folder is in every game, and can't be renamed or deleted.
 
 and to change what the game's memory (data/memory/<game>.json) knows:
 
@@ -35,29 +55,47 @@ and the settings of macros (see macro/settings.py):
 
     GET  /api/settings?game=G&name=N   the settings of the macro and of those it runs:
                                        [{"macro", "name", "kind", "default", "value", "comment"}]
+    GET  /api/global_settings?game=G   the same, for the macros in its "primitive" folder
     POST /api/settings?game=G          body: [{"macro", "name", "kind", "value"}], the picked
                                        values; null goes back to the default
 
-It only answers this computer, and only to the page itself (see _allowed).
+and the app's window:
+
+    POST /api/dock                     body: {"x", "y", "width", "height", "behind"}: puts
+                                       Roblox's inside there in the app's window, in front
+                                       of it, or behind it if "behind". null lets it go
+
+and playing them (see ui_handler.py):
+
+    POST /api/play?game=G&name=N       brings Roblox to the front and plays it
+    POST /api/pause                    pauses or resumes it
+    POST /api/stop
+    GET  /api/status                   {"game", "name", "state", "seconds", "error"}
+
+It only answers this computer, and only to its own pages (see _allowed).
 """
 import base64
 import json
+import os
 import sys
-import webbrowser
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from macroapp.game_profile import GameProfile
 from macroapp.macro.command import every_command
-from macroapp.macro.compiler import compile_file
+from macroapp.macro.compiler import compile_file, find_macro, has_positions, made_at
 from macroapp.macro.settings import load_picked, save_picked, setting_from_entry, setting_value
-from macroapp.paths import MACROS_DIR
+from macroapp.paths import MACROS_DIR, TRASH_DIR
 from macroapp.vision.area import Area, AreaType
 
-PAGE_DIR = Path(__file__).parent / "editor"
+PAGES = {"": Path(__file__).parent / "app", "editor": Path(__file__).parent / "editor"}  # by address
+PRIMITIVE = "primitive/"  # macros whose settings are global: picked once, for every macro running them
 PORT = 8765  # another free one is used if it's taken
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
+TITLE = "Macro app"  # the app window's
 LINE_WIDTH = 100  # saved files put a list or object on one line if it fits
 
 
@@ -73,16 +111,39 @@ def _game_folder(game):
     return MACROS_DIR / game
 
 
-def game_info(game):
-    """The game's macros, and the buttons and readables its memory knows."""
+def new_game(body):
+    name = body.get("name") if isinstance(body, dict) else None
+    name = name.strip() if isinstance(name, str) else ""
+    if not name or name.startswith(".") or any(c in name for c in '/\\:*?"<>|'):
+        raise ValueError('give the game a name, without / \\ : * ? " < > |')
+    if name in games():
+        raise ValueError(f"there's already a game called {name}")
+    (MACROS_DIR / name / PRIMITIVE).mkdir(parents=True)
+    return games()
+
+
+def macro_names(game):
+    """The game's macros, as paths from its folder: "lobby", "summer/main"."""
     folder = _game_folder(game)
-    macros = sorted(path.relative_to(folder).with_suffix("").as_posix()
-                    for path in folder.rglob("*.json"))
+    return sorted(path.relative_to(folder).with_suffix("").as_posix() for path in folder.rglob("*.json"))
+
+
+def folder_names(game):
+    """The game's folders, empty ones too: "primitive", "summer", "summer/shared"."""
+    folder = _game_folder(game)
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_dir())
+
+
+def game_info(game):
+    """The game's macros and folders, and the buttons and readables its memory knows."""
+    (_game_folder(game) / PRIMITIVE).mkdir(exist_ok=True)  # every game has one
+    macros = macro_names(game)
     profile = GameProfile.load(game)
     buttons = [[screen, name] for screen, names in profile.buttons.items() for name in names]
     readables = sorted({(screen, name) for screens in profile.readables.values()
                         for screen, names in screens.items() for name in names})
-    return {"macros": macros, "buttons": buttons, "readables": [list(pair) for pair in readables]}
+    return {"macros": macros, "folders": folder_names(game), "buttons": buttons,
+            "readables": [list(pair) for pair in readables]}
 
 
 def _macro_path(game, name):
@@ -102,21 +163,168 @@ def load_macro(game, name):
 
 
 def save_macro(game, name, entries):
-    """Writes the macro, then compiles it to see if it would play."""
+    """Writes the macro, then compiles it to see if it would play. One with
+    positions in pixels is saved with the window size it's made at: the one it
+    says, or had, or Roblox's now. One without is made at any size."""
     if not isinstance(entries, list):
         raise ValueError("a macro should be a list of commands")
     path = _macro_path(game, name)
+    is_size = lambda entry: isinstance(entry, dict) and entry.get("type") == "made_at"
+    sizes = [entry.get("size") for entry in entries if is_size(entry)]
+    entries = [entry for entry in entries if not is_size(entry)]
+    unsized = None
+    if has_positions(entries):
+        if not sizes and path.is_file():
+            sizes = [entry.get("size") for entry in load_macro(game, name) if is_size(entry)]
+        now = window_size()
+        size = sizes[0] if sizes else now["width"] and f"{now['width']}x{now['height']}"
+        if size:
+            entries.append({"type": "made_at", "size": size})  # last: errors count entries
+        else:
+            unsized = ("it has positions in pixels, but Roblox isn't open to say which window "
+                       "size they're of: open Roblox and save it again")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(format_json(entries, expand=True) + "\n", encoding="utf-8", newline="\n")
     try:
         commands = compile_file(MACROS_DIR / game, name)
+        size = made_at(MACROS_DIR / game, name)
     except ValueError as error:
-        return {"error": str(error), "commands": None}
-    return {"error": None, "commands": sum(1 for _ in every_command(commands))}
+        return {"error": str(error), "commands": None, "size": None}
+    return {"error": unsized, "commands": sum(1 for _ in every_command(commands)), "size": size}
+
+
+def macro_size(game, name):
+    """The window size the macro and what it runs are made at, or None for any."""
+    _game_folder(game)
+    return {"size": made_at(MACROS_DIR / game, name)}
+
+
+def users(game, name):
+    """The macros that run `name` or use its events. For a folder ("summer/"):
+    the macros outside it that run ones in it."""
+    folder = _game_folder(game)
+    names = macro_names(game)
+    targets = {macro for macro in names if macro.startswith(name)} if name.endswith("/") else {name}
+
+    def names_it(macro, value):
+        if isinstance(value, list):
+            return any(names_it(macro, item) for item in value)
+        if not isinstance(value, dict):
+            return False
+        other = value.get("macro")
+        if value.get("type") in ("run", "use_events") and isinstance(other, str) and other:
+            if find_macro(folder, other, macro) in targets:
+                return True
+        return any(names_it(macro, item) for item in value.values())
+
+    found = []
+    for macro in names:
+        try:
+            if macro not in targets and names_it(macro, load_macro(game, macro)):
+                found.append(macro)
+        except ValueError:  # not valid JSON: it can't run anything
+            pass
+    return found
+
+
+def _new_name(body):
+    to = body.get("to") if isinstance(body, dict) else None
+    if not isinstance(to, str) or not to.strip(" /"):
+        raise ValueError("give it a new name")
+    return to.strip(" /")
+
+
+def _to_trash(game, path, name, suffix=""):
+    """Moves a macro or folder to data/trash/<game>/, with the time in its name."""
+    trash = TRASH_DIR / game / f"{name} {time.strftime('%Y-%m-%d %H.%M.%S')}{suffix}"
+    trash.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(path, trash)
+
+
+def rename_macro(game, name, body):
+    to = _new_name(body)
+    old, new = _macro_path(game, name), _macro_path(game, to)
+    if not old.is_file():
+        raise LookupError(f"no macro called {name!r} in {game}")
+    if new.exists():
+        raise ValueError(f"there's already a macro called {to}")
+    new.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(old, new)
+    _move_picked(game, lambda macro: to if macro == name else macro)
+    return game_info(game)
+
+
+def delete_macro(game, name):
+    path = _macro_path(game, name)
+    if not path.is_file():
+        raise LookupError(f"no macro called {name!r} in {game}")
+    _to_trash(game, path, name, ".json")
+    return game_info(game)
+
+
+def _folder_path(game, name):
+    folder = _game_folder(game).resolve()
+    path = (folder / name).resolve()
+    if not name.strip(" /") or path == folder or not path.is_relative_to(folder):
+        raise LookupError(f"{name!r} isn't a folder name")
+    return path
+
+
+def _keep_primitive(name, doing):
+    if name.strip(" /") == PRIMITIVE.rstrip("/"):
+        raise ValueError(f"the \"primitive\" folder can't be {doing}: the settings of its "
+                         f"macros are the game's global settings")
+
+
+def new_folder(game, body):
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str):
+        raise ValueError("give the folder a name")
+    name = name.strip(" /")
+    path = _folder_path(game, name)
+    if path.exists():
+        raise ValueError(f"there's already a folder called {name}")
+    path.mkdir(parents=True)
+    return game_info(game)
+
+
+def rename_folder(game, name, body):
+    _keep_primitive(name, "renamed")
+    to = _new_name(body)
+    old, new = _folder_path(game, name), _folder_path(game, to)
+    if not old.is_dir():
+        raise LookupError(f"no folder called {name!r} in {game}")
+    if new.exists():
+        raise ValueError(f"there's already a folder called {to}")
+    if new.is_relative_to(old):
+        raise ValueError("a folder can't go inside itself")
+    new.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(old, new)
+    inside = f"{name.strip(' /')}/"
+    _move_picked(game, lambda macro: f"{to}/{macro[len(inside):]}" if macro.startswith(inside) else macro)
+    return game_info(game)
+
+
+def delete_folder(game, name):
+    _keep_primitive(name, "deleted")
+    path = _folder_path(game, name)
+    if not path.is_dir():
+        raise LookupError(f"no folder called {name!r} in {game}")
+    _to_trash(game, path, name.strip(" /"))
+    return game_info(game)
+
+
+def _move_picked(game, renamed):
+    """Keeps the picked settings with their macros: `renamed` gives a macro's new name."""
+    picked = load_picked(game)
+    moved = {renamed(macro): values for macro, values in picked.items()}
+    if moved != picked:
+        save_picked(game, moved)
 
 
 def settings(game, name):
     """The settings in a macro and in those it runs, in the order they play."""
+    folder = _game_folder(game)
     picked = load_picked(game)
     found, opened = {}, set()
 
@@ -129,17 +337,36 @@ def settings(game, name):
             found.setdefault((macro, setting), {
                 "macro": macro, "name": setting, "kind": value["kind"], "default": value["default"],
                 "value": now.value, "comment": value.get("comment", "")})
-        elif isinstance(value, dict) and value.get("type") == "run":
-            look_in(value.get("macro"))
+        elif isinstance(value, dict) and value.get("type") in ("run", "use_events"):
+            if isinstance(value.get("macro"), str) and value["macro"]:
+                look_in(find_macro(folder, value["macro"], macro))
         elif isinstance(value, dict):
             look(macro, list(value.values()))
 
     def look_in(macro):
         if macro not in opened:
             opened.add(macro)
-            look(macro, load_macro(game, macro))
+            try:
+                entries = load_macro(game, macro)
+            except LookupError:
+                if macro == name:
+                    raise
+                return  # a run of a macro that isn't there: saving it says so
+            look(macro, entries)
 
     look_in(name)
+    return list(found.values())
+
+
+def global_settings(game):
+    """The settings of the macros in the game's primitive folder: picked once,
+    they're used by every macro that runs those."""
+    found = {}
+    for name in macro_names(game):
+        if name.startswith(PRIMITIVE):
+            for setting in settings(game, name):
+                if setting["macro"].startswith(PRIMITIVE):
+                    found.setdefault((setting["macro"], setting["name"]), setting)
     return list(found.values())
 
 
@@ -254,6 +481,33 @@ def capture():
     return {"image": base64.b64encode(png.tobytes()).decode(), "width": window.w, "height": window.h}
 
 
+_dock = None  # the Dock, while the app's window is open
+
+
+def dock(body):
+    if _dock is not None:
+        view = body and tuple(int(body[key]) for key in ("x", "y", "width", "height"))
+        _dock.place(view, bool(body and body.get("behind")))
+    return {"docked": _dock is not None}
+
+
+_ui = None  # the UIHandler, made when a macro first plays
+
+
+def ui():
+    global _ui
+    if _ui is None:
+        from macroapp.ui.ui_handler import UIHandler  # starts the player
+        _ui = UIHandler()
+    return _ui
+
+
+def play_status():
+    if _ui is None:
+        return {"game": None, "name": None, "state": "idle", "seconds": 0, "error": None}
+    return _ui.status()
+
+
 def where(game, entries):
     """Where position values (as a macro file has them) are in Roblox now,
     worked out as the macro does when it plays: a button or text is looked for
@@ -293,6 +547,12 @@ def format_json(value, indent=0, expand=False):
     return brackets[0] + "\n" + ",\n".join(items) + "\n" + " " * indent + brackets[1]
 
 
+class _File:
+    """What to answer with: `data` of the kind its `suffix` says."""
+    def __init__(self, suffix, data):
+        self.suffix, self.data = suffix, data
+
+
 class _Query(dict):
     """The ?key=value pairs of a request."""
     def __missing__(self, key):
@@ -322,11 +582,20 @@ class Handler(BaseHTTPRequestHandler):
                 return settings(query["game"], query["name"])
             case "/api/spots":
                 return spots(query["game"])
-        name = "index.html" if path == "/" else path.lstrip("/")
-        file = PAGE_DIR / name
-        if "/" in name or not file.is_file():
+            case "/api/size":
+                return macro_size(query["game"], query["name"])
+            case "/api/users":
+                return users(query["game"], query["name"])
+            case "/api/global_settings":
+                return global_settings(query["game"])
+            case "/api/status":
+                return play_status()
+        folder, _, name = path.lstrip("/").rpartition("/")  # "editor/convert.js"
+        page = PAGES.get(folder)
+        file = page / (name or "index.html") if page else None
+        if file is None or not file.is_file():
             raise LookupError(f"nothing at {path}")
-        return file
+        return _File(file.suffix, file.read_bytes())
 
     def _post(self, path, query):
         # A form on another website can't send JSON, so this keeps them from saving files
@@ -348,6 +617,26 @@ class Handler(BaseHTTPRequestHandler):
                 return save_settings(query["game"], body)
             case "/api/where":
                 return where(query["game"], body)
+            case "/api/rename":
+                return rename_macro(query["game"], query["name"], body)
+            case "/api/delete":
+                return delete_macro(query["game"], query["name"])
+            case "/api/new_game":
+                return new_game(body)
+            case "/api/new_folder":
+                return new_folder(query["game"], body)
+            case "/api/rename_folder":
+                return rename_folder(query["game"], query["name"], body)
+            case "/api/delete_folder":
+                return delete_folder(query["game"], query["name"])
+            case "/api/play":
+                return ui().play(query["game"], query["name"])
+            case "/api/pause":
+                return ui().pause()
+            case "/api/stop":
+                return ui().stop()
+            case "/api/dock":
+                return dock(body)
         raise LookupError(f"nothing at {path}")
 
     def _allowed(self):
@@ -362,7 +651,7 @@ class Handler(BaseHTTPRequestHandler):
         query = _Query((key, values[0]) for key, values in parse_qs(url.query).items())
         try:
             if not self._allowed():
-                raise PermissionError("only the editor page can use this")
+                raise PermissionError("only the app's pages can use this")
             body, status = handle(url.path, query), 200
         except LookupError as error:  # KeyError too: a missing ?game=, or an unknown button
             body, status = {"error": str(error.args[0]) if error.args else repr(error)}, 404
@@ -373,8 +662,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:  # e.g. the OCR failing to start while checking
             body, status = {"error": f"{type(error).__name__}: {error}"}, 500
 
-        if isinstance(body, Path):
-            data, kind = body.read_bytes(), TYPES.get(body.suffix, "application/octet-stream")
+        if isinstance(body, _File):
+            data, kind = body.data, TYPES.get(body.suffix, "application/octet-stream")
         else:
             data, kind = json.dumps(body).encode(), "application/json"
         self.send_response(status)
@@ -388,21 +677,37 @@ class Handler(BaseHTTPRequestHandler):
         pass  # no line per request
 
 
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = False  # on Windows it would let a second app share the port
+
+
 def main():
+    global _dock
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        server = _Server(("127.0.0.1", PORT), Handler)
     except OSError:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = _Server(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"Macro editor at {url} (Ctrl+C to stop)", flush=True)
-    if "--no-browser" not in sys.argv:
-        webbrowser.open(url)
     try:
-        server.serve_forever()
+        if "--no-window" in sys.argv:
+            print(f"Macro app at {url} (Ctrl+C to stop)", flush=True)
+            server.serve_forever()
+        else:
+            import webview  # pywebview: the page in a window of its own, drawn by Edge
+            from macroapp.ui.dock import Dock
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            webview.create_window(TITLE, url, maximized=True, min_size=(900, 500))
+            _dock = Dock(TITLE)
+            webview.start()  # until the window is closed
+            server.shutdown()
     except KeyboardInterrupt:
         pass
     finally:
+        if _dock is not None:
+            _dock.close()
         server.server_close()
+        if _ui is not None:
+            _ui.close()
 
 
 if __name__ == "__main__":

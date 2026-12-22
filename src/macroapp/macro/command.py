@@ -85,9 +85,12 @@ class TypeVar(CommandInfo):
 class Event(CommandInfo):
     """What an "event" block does: whenever `condition` is met while its macro
     plays, the macro is interrupted to play `commands`. The compiler moves it
-    into its file's MacroBody, so the player never gets one as a command."""
+    into its file's MacroBody, so the player never gets one as a command.
+    `source` names it when it comes from a "use_events" file ("shared/dc#0"):
+    the same one used by two macros playing inside each other happens once."""
     condition: Condition
     commands: list
+    source: str | None = None
 
 @dataclass(frozen=True)
 class MacroBody(CommandInfo):

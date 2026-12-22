@@ -3,7 +3,10 @@
 // the real compiler; if something's wrong, the block at fault gets a warning.
 // The button, area and screen menus' "New..." and "Forget..." entries change
 // the game's memory through the same API (game.actions below).
-const {macroToState, stateToMacro, statementInput, valueToEntry} = MacroConvert;
+//
+// The app page (ui/app/) shows it in a frame, as /editor/?game=G&macro=N, and
+// uses openFromApp and unsavedMacro; it's told each macro opened here.
+const {macroToState, stateToMacro, statementInput, valueToEntry, canComment} = MacroConvert;
 
 const game = {buttons: [], readables: [], macros: [], screens: []};  // the dropdowns' choices (see blocks.js)
 const workspace = Blockly.inject("blocks", {
@@ -21,6 +24,11 @@ let changed = false;   // edited since it was opened or saved
 let warned = null;     // the block showing the last save's error
 
 relabelOnMove(workspace);
+// "Add Comment" only on blocks whose comment is saved: not on "when macro
+// plays" or a value typed into a slot
+const commentItem = Blockly.ContextMenuRegistry.registry.getItem("blockComment");
+const canAddComment = commentItem.preconditionFn;
+commentItem.preconditionFn = scope => canComment(scope.block.type) ? canAddComment(scope) : "hidden";
 workspace.addChangeListener(event => {
   if (!event.isUiEvent) changed = true;
 });
@@ -47,6 +55,23 @@ function fill(select, names, chosen) {
   select.replaceChildren(...names.map(name => new Option(name, name, false, name === chosen)));
 }
 
+// The macro menu, with the macros in folders grouped under the folder's name
+function fillMacros(names, chosen) {
+  const select = $("macro"), groups = new Map();
+  select.replaceChildren();
+  for (const name of [...names].sort((a, b) => a.includes("/") - b.includes("/") || a.localeCompare(b))) {
+    const cut = name.lastIndexOf("/");
+    let parent = select;
+    if (cut >= 0) {
+      const folder = name.slice(0, cut);
+      if (!groups.has(folder)) groups.set(folder, select.appendChild(Object.assign(
+        document.createElement("optgroup"), {label: folder})));
+      parent = groups.get(folder);
+    }
+    parent.append(new Option(name.slice(cut + 1), name, false, name === chosen));
+  }
+}
+
 function okToLeave() {
   return !changed || confirm("This macro has unsaved changes. Throw them away?");
 }
@@ -54,19 +79,21 @@ function okToLeave() {
 async function openGame(name, macro) {
   const info = await api("/api/game", {game: name});
   Object.assign(game, info, {macros: [...info.macros], screens: []});
-  showWindowSize().catch(() => {});
-  fill($("macro"), info.macros, macro);
+  if (!info.macros.includes(macro)) macro = info.macros[0];
+  fillMacros(info.macros, macro);
   if (info.macros.length) {
-    await openMacro(name, macro || info.macros[0]);
+    await openMacro(name, macro);
   } else {
     workspace.clear();
     open = null;
     show(`${name} has no macros yet: make one with "New macro"`);
+    showWindowSize().catch(() => {});
   }
 }
 
 async function openMacro(gameName, name) {
   const entries = await api("/api/macro", {game: gameName, name});
+  game.folder = name.slice(0, name.lastIndexOf("/") + 1);  // "run" names are from here
   Blockly.Events.disable();  // loading isn't an edit
   try {
     workspace.clear();
@@ -76,24 +103,39 @@ async function openMacro(gameName, name) {
   }
   workspace.clearUndo();
   open = {game: gameName, name};
+  showWindowSize().catch(() => {});  // the size it's made at
   changed = false;
   warned = null;
   await layOutEvents();
   show(`Opened ${name}`);
+  if (window.parent !== window) window.parent.postMessage({type: "opened", game: gameName, name}, location.origin);
 }
 
-// Puts the event stacks in a column to the right of the macro: files don't
-// keep where blocks are
+// For the app: opens `name` (or the game's first macro), unless it's open already
+window.openFromApp = run(async (gameName, name) => {
+  if (open && open.game === gameName && (open.name === name || !name)) return;
+  if (!okToLeave()) return;
+  if (![...$("game").options].some(option => option.value === gameName)) $("game").add(new Option(gameName, gameName));  // made in the app
+  $("game").value = gameName;
+  await openGame(gameName, name || undefined);
+});
+
+// For the app: the open macro's name if it has unsaved changes, else null
+window.unsavedMacro = () => (open && changed ? open.name : null);
+
+// Puts the event stacks, then the notes, in a column to the right of the
+// macro: files don't keep where blocks are
 async function layOutEvents() {
   await Blockly.renderManagement.finishQueuedRenders();  // sizes are known once drawn
   const blocks = workspace.getTopBlocks();
   const main = blocks.find(block => block.type === "m_start").getBoundingRectangle();
+  const notes = workspace.getTopComments().sort((a, b) => a.getRelativeToSurfaceXY().y - b.getRelativeToSurfaceXY().y);
   let y = main.top;
   Blockly.Events.disable();  // not an edit
   try {
-    for (const block of blocks.filter(b => b.type === "m_event")) {
-      const box = block.getBoundingRectangle();
-      block.moveBy(main.right + 60 - box.left, y - box.top);
+    for (const item of [...blocks.filter(b => b.type === "m_event"), ...notes]) {
+      const box = item.getBoundingRectangle();
+      item.moveBy(main.right + 60 - box.left, y - box.top);
       y += box.getHeight() + 40;
     }
   } finally {
@@ -116,6 +158,7 @@ async function save() {
   } else {
     show(`Saved ${open.name} (${result.commands} commands).${unattached}`);
   }
+  showWindowSize().catch(() => {});
 }
 
 // Errors say where they are like "main, command 3.then[0]: ...": the
@@ -262,19 +305,10 @@ function pickBox(name) {
 
 const shown = size => size.replace("x", "×");
 
-// Spots are saved per window size, so a macro only finds them while Roblox
-// is the size they were saved at. "The macro's size" is the size with the
-// most spots saved, or null if nothing is saved yet
+// The window size the open macro's positions are of (see compiler.made_at),
+// or null if it's made at any size
 async function macroSize() {
-  const saved = await api("/api/spots", {game: $("game").value});
-  const counts = {};
-  for (const kind of ["positions", "readables"]) {
-    for (const [size, screens] of Object.entries(saved[kind])) {
-      for (const names of Object.values(screens)) counts[size] = (counts[size] || 0) + Object.keys(names).length;
-    }
-  }
-  const sizes = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
-  return sizes.length ? sizes[0] : null;
+  return open ? (await api("/api/size", open)).size : null;
 }
 
 // Shows Roblox's size, and offers to resize it if it isn't the macro's
@@ -288,7 +322,7 @@ async function showWindowSize() {
   const size = `${win.width}x${win.height}`;
   label.textContent = `Roblox is ${shown(size)}`;
   if (wanted && wanted !== size) {
-    label.textContent += `, but the macro's spots are saved at ${shown(wanted)}`;
+    label.textContent += `, but the macro is made at ${shown(wanted)}`;
     label.className = "warning";
     button.textContent = `Make Roblox ${shown(wanted)}`;
     button.hidden = false;
@@ -641,6 +675,9 @@ document.addEventListener("keydown", event => {
 run(async () => {
   const games = await api("/api/games", {});
   if (!games.length) return show("No games yet: make a folder in data/macros", true);
-  fill($("game"), games);
-  await openGame(games[0]);
+  const asked = new URLSearchParams(location.search);  // from the app
+  const first = games.includes(asked.get("game")) ? asked.get("game") : games[0];
+  fill($("game"), games, first);
+  if (window.parent !== window) $("gameLabel").hidden = true;  // the app chooses the game
+  await openGame(first, asked.get("macro") || undefined);
 })();

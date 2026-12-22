@@ -70,6 +70,10 @@ def repeat_until(condition, do):
     return {"type": "repeat_until", "condition": condition, "do": do}
 
 
+def forever(do):
+    return {"type": "forever", "do": do}
+
+
 class CompilerTest(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -140,6 +144,10 @@ class TestShape(CompilerTest):
         [check, *_] = self.load([repeat_until(cond(True), [wait(1)])])
         self.assertIsInstance(check.info.condition, ConditionNot)
         self.assertIsInstance(check.info.condition.cond, Scripted)
+
+    def test_forever(self):
+        self.assertEqual(self.shape(self.load([forever([wait(1), wait(2)])])),
+                         ["wait 1", "wait 2", "jump -2"])
 
     def test_empty_repeat_until(self):
         self.assertEqual(self.shape(self.load([repeat_until(cond(True), [])])),
@@ -218,6 +226,7 @@ class TestErrors(CompilerTest):
             ({"type": "if", "condition": cond(True), "then": [], "else": wait(1)}, '"if" needs "else"'),
             ({"type": "repeat_until", "condition": cond(True)}, '"repeat_until" needs "do"'),
             ({"type": "repeat_until", "do": []}, '"repeat_until" needs "condition"'),
+            ({"type": "forever"}, '"forever" needs "do": a list of commands'),
             ({"type": "if", "condition": {"condition": "nope"}, "then": []}, "unknown condition 'nope'"),
         ]
         for entry, message in bad:
@@ -246,6 +255,30 @@ class TestErrors(CompilerTest):
     def test_loop_through_a_block(self):
         message = self.assert_error([if_(cond(True), [run("main")])], "main, command 0.then[0]: ")
         self.assertIn("loop: main > main", message)
+
+    def test_notes_do_nothing(self):
+        self.assertEqual(self.shape(self.load([{"type": "note", "text": "lobby first"}, wait(1)])), ["wait 1"])
+
+    def test_made_at_does_nothing_but_has_to_be_a_size_at_the_top(self):
+        made_at = {"type": "made_at", "size": "1280x720"}
+        self.assertEqual(self.shape(self.load([made_at, wait(1)])), ["wait 1"])
+        self.assertIn("needs \"size\"", self.assert_error([{"type": "made_at", "size": "big"}], "main, command 0"))
+        self.assertIn("goes at the top", self.assert_error([if_(cond(True), [made_at])], "main, command 0.then[0]"))
+
+    def test_what_has_positions(self):
+        has = compiler.has_positions
+        self.assertTrue(has([{"type": "click", "x": 5, "y": 5}]))
+        self.assertTrue(has([{"type": "setting", "kind": "position", "name": "p", "default": [5, 6]}]))
+        self.assertTrue(has([{"type": "click", "at": {"reporter": "add", "of": [
+            {"reporter": "position_of", "text": "Captcha"}, [0, 220]]}}]))  # an offset
+        self.assertFalse(has([{"type": "type", "text": {"reporter": "add", "of": [3, 4]}}]))  # numbers
+        self.assertFalse(has([{"type": "click_text", "screen": "lobby", "button": "play"}, wait(5)]))
+
+    def test_nothing_after_forever_or_stop(self):
+        message = self.assert_error([forever([wait(1)]), wait(2)], "main, command 0 (")
+        self.assertIn('nothing can come after "forever"', message)
+        message = self.assert_error([if_(cond(True), [{"type": "stop"}, wait(2)])], "main, command 0.then[0] (")
+        self.assertIn('nothing can come after "stop"', message)
 
     def test_entry_that_is_not_an_object(self):
         self.assert_error([5], "main, command 0 (5): expected an object")
@@ -285,6 +318,10 @@ class TestPlay(CompilerTest):
         self.assertEqual(keys, ["a", "a", "z"])
         [check, *_] = self.macro.commands
         self.assertEqual(check.info.condition.cond.calls, 3)
+
+    def test_forever_until_its_macro_stops(self):
+        self.write("loop", [forever([press("a"), if_(cond(False, False, True), [{"type": "stop"}])])])
+        self.assertEqual(self.play([run("loop"), press("z")]), ["a", "a", "a", "z"])
 
     def test_repeat_until_already_met_never_runs(self):
         self.assertEqual(self.play([repeat_until(cond(True), [press("a")]), press("z")]), ["z"])

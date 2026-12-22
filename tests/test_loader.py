@@ -13,7 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import macroapp.game_profile as gameProfile
 import macroapp.macro.loader as macroModule
+from macroapp.game_profile import GameProfile
+from macroapp.vision.area import Area, AreaType
 from macroapp.macro.loader import Macro
 from macroapp.macro.player import TaskState
 from fakes import MockController
@@ -22,6 +25,10 @@ from macroapp.macro.command import commands_from_dict
 
 def wait(ms):
     return {"type": "wait", "duration": ms}
+
+
+def roblox(w, h):
+    return Area("Roblox", 0, 0, w, h, AreaType.READABLE)
 
 
 def run(name):
@@ -123,6 +130,20 @@ class TestRun(LoadTest):
         self.write("dungeon/towers", [wait(3)])
         self.assertEqual(self.load("place", map="dungeon"), expected(wait(2), wait(3)))
 
+    def test_run_looks_in_its_own_folder_first(self):
+        self.write("round", [wait(1)])
+        self.write("shared/reconnect", [wait(2)])
+        self.write("summer/round", [run("shared/reconnect")])
+        self.write("summer/shared/reconnect", [wait(3)])  # its own copy
+        self.write("summer/main", [run("round"), run("other/x")])
+        self.write("other/x", [run("round"), run("shared/reconnect")])
+        self.assertEqual(self.load("main", map="summer"), expected(wait(3), wait(1), wait(2)))
+
+    def test_loops_through_folders_are_found(self):
+        self.write("summer/main", [run("round")])
+        self.write("summer/round", [run("main")])
+        self.assertIn("loop: summer/main > summer/round > summer/main", self.load_error("main", map="summer"))
+
     def test_empty_block(self):
         self.write("empty", [])
         self.write("main", [wait(1), run("empty")])
@@ -170,6 +191,54 @@ class TestRunErrors(LoadTest):
                 self.write("block", text)
                 self.write("main", [run("block")])
                 self.assertTrue(self.load_error("main").startswith("main, command 0: block "))
+
+
+class TestFitRoblox(LoadTest):
+    """Resizing Roblox to the size the macro is made at."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("place", [{"type": "made_at", "size": "1280x720"}, {"type": "click", "x": 5, "y": 5}])
+        self.write("main", [wait(10), {"type": "run", "macro": "place"}])
+        self.load("main")
+
+    def fit(self, now, after=None):
+        with mock.patch("macroapp.vision.roblox_window.get_roblox_area", return_value=now), \
+                mock.patch("macroapp.vision.roblox_window.resize_roblox", return_value=after) as resize:
+            return self.macro.fit_roblox(), resize
+
+    def test_resizes_to_the_size_of_what_it_runs(self):
+        self.assertEqual(self.macro.size, "1280x720")
+        problem, resize = self.fit(roblox(1920, 1080), roblox(1280, 720))
+        self.assertIsNone(problem)
+        resize.assert_called_once_with(1280, 720)
+
+    def test_leaves_it_at_the_right_size(self):
+        problem, resize = self.fit(roblox(1280, 720))
+        self.assertIsNone(problem)
+        resize.assert_not_called()
+
+    def test_a_macro_made_at_any_size_plays_at_any(self):
+        self.write("other", [wait(10)])
+        self.load("other")
+        self.assertIsNone(self.macro.size)
+        problem, resize = self.fit(roblox(1920, 1080))
+        self.assertIsNone(problem)
+        resize.assert_not_called()
+
+    def test_says_when_it_cant(self):
+        problem, _ = self.fit(roblox(1920, 1080), roblox(1920, 1080))  # full screen
+        self.assertIn("F11", problem)
+        problem, _ = self.fit(None)
+        self.assertIn("couldn't see Roblox", problem)
+
+    def test_macros_made_at_different_sizes_cant_run_together(self):
+        self.write("dungeon/place", [{"type": "made_at", "size": "1920x1080"}])
+        self.write("both", [{"type": "run", "macro": "main"},  # main runs place
+                            {"type": "if", "condition": {"condition": "always"},
+                             "then": [{"type": "run", "macro": "dungeon/place"}]}])
+        with self.assertRaisesRegex(ValueError, "place is made at 1280x720 but dungeon/place at 1920x1080"):
+            self.load("both")
 
 
 class TestPlay(LoadTest):

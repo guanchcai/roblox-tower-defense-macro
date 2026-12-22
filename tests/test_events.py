@@ -230,7 +230,8 @@ class TestPause(EventsTest):
 
 class TestStopBlock(EventsTest):
     def test_ends_the_macro(self):
-        self.assertEqual(self.play(press("a"), STOP, press("b")), ["a"])
+        self.assertEqual(self.play(press("a"), {"type": "if", "condition": cond(True), "then": [STOP]},
+                                   press("b")), ["a"])
 
     def test_only_leaves_its_own_file(self):
         self.write("game", [press("a"), {"type": "if", "condition": cond(True), "then": [STOP]}, press("b")])
@@ -239,7 +240,7 @@ class TestStopBlock(EventsTest):
     def test_in_an_event_leaves_the_events_file(self):
         """Victory: click next, stop, and the story goes on."""
         self.write("inner", [wait(5000)])
-        self.write("game", [run("inner"), press("b"), event("victory", press("n"), STOP, press("x"))])
+        self.write("game", [run("inner"), press("b"), event("victory", press("n"), STOP)])
         flags["victory"] = [True]
         self.assertEqual(self.play(run("game"), press("z")), ["n", "z"])
 
@@ -283,6 +284,35 @@ class TestNested(EventsTest):
         self.write("redo", [wait(200), event("b", press("2"), STOP)])
         flags.update(a=[True], b=[True])
         self.assertEqual(self.play(wait(100), press("z"), event("a", run("redo"), press("3"))), ["2", "3", "z"])
+
+
+class TestUseEvents(EventsTest):
+    def use(self, name):
+        return {"type": "use_events", "macro": name}
+
+    def test_they_happen_as_if_written_in_the_file(self):
+        """Disconnected: reconnect, and the macro that runs the round starts it again."""
+        self.write("shared/dc", [event("dc", press("r"), STOP)])
+        self.write("round", [self.use("shared/dc"), wait(5000)])
+        flags["dc"] = [True]
+        self.assertEqual(self.play(run("round"), press("z")), ["r", "z"])
+
+    def test_one_used_by_two_macros_happens_in_the_inner_one(self):
+        self.write("shared/dc", [event("dc", press("r"), STOP)])
+        self.write("round", [self.use("shared/dc"), press("a"), wait(300), press("b")])
+        self.start(self.use("shared/dc"), run("round"), press("z"))
+        self.until(lambda: "a" in self.keys(), "started the round")
+        flags["dc"] = [True]
+        # the outer one would stop everything, before "z"
+        self.assertEqual(self.finish(), ["a", "r", "z"])
+
+    def test_errors(self):
+        self.write("shared/dc", [event("dc"), wait(1)])
+        self.assertIn("shared/dc should have nothing but events", self.load_error([self.use("shared/dc")]))
+        self.write("shared/dc", [event("dc")])
+        message = self.load_error([repeat_until(cond(True), [self.use("shared/dc")])])
+        self.assertIn("top of a file", message)
+        self.assertIn('"use_events" needs a "macro"', self.load_error([{"type": "use_events"}]))
 
 
 if __name__ == "__main__":

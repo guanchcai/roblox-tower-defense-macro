@@ -16,7 +16,10 @@
 //   under   entry key holding the list of entries stacked under the block (event)
 //
 // Events are stacks of their own, next to the "when macro plays" one, and are
-// saved after its entries.
+// saved after its entries. Then come notes: comments on the workspace, saved
+// as {"type": "note", "text": ...} entries. A block's own comment is its
+// entry's "comment" (canComment says which blocks can keep one). A "made_at"
+// entry isn't shown: the server keeps it when saving (see save_macro).
 //
 // Inside an "on screen" block (a {"type": "screen"} entry), a button or
 // readable on that screen leaves out its "screen", as the compiler fills it in.
@@ -41,14 +44,17 @@
      fields: {VAR: "name", X: "default.0", Y: "default.1"}},
     {block: "m_stop", fixed: {type: "stop"}},
     {block: "m_run", fixed: {type: "run"}, fields: {MACRO: "macro"}},
+    {block: "m_use_events", fixed: {type: "use_events"}, fields: {MACRO: "macro"}},
     {block: "m_if", fixed: {type: "if"}, when: e => !e.else || !e.else.length,
      conds: {COND: "condition"}, stmts: {THEN: "then"}},
     {block: "m_if_else", fixed: {type: "if"}, when: e => e.else && e.else.length,
      conds: {COND: "condition"}, stmts: {THEN: "then", ELSE: "else"}},
     {block: "m_repeat_until", fixed: {type: "repeat_until"}, conds: {COND: "condition"}, stmts: {DO: "do"}},
+    {block: "m_forever", fixed: {type: "forever"}, stmts: {DO: "do"}},
     {block: "m_screen", fixed: {type: "screen"}, fields: {SCREEN: "screen"}, stmts: {DO: "do"}},
   ];
 
+  const ENDS = new Set(["m_stop", "m_forever"]);  // blocks nothing can go under
   const EVENT = {block: "m_event", fixed: {type: "event"}, conds: {COND: "condition"}, under: "do"};
 
   const CONDITIONS = [
@@ -122,11 +128,20 @@
     const ctx = {ids: new Map(), screen: null};
     const start = {type: "m_start", x: 40, y: 40, deletable: false};
     const isEvent = entry => Boolean(find([EVENT], entry));
-    const chain = chainOf(entries.filter(entry => !isEvent(entry)), ctx);
+    const isNote = entry => isObject(entry) && entry.type === "note" && typeof entry.text === "string";
+    const isSize = entry => isObject(entry) && entry.type === "made_at";
+    const chain = chainOf(entries.filter(entry => !isEvent(entry) && !isNote(entry) && !isSize(entry)), ctx);
     if (chain) start.next = chain;
     const events = entries.filter(isEvent).map(entry => toBlock(EVENT, entry, ctx));
     const variables = [...ctx.ids].map(([name, id]) => ({name, id}));
-    return {blocks: {languageVersion: 0, blocks: [start, ...events]}, variables};
+    // the editor moves them next to the blocks once they're drawn
+    const notes = entries.filter(isNote).map((note, i) => ({text: note.text, x: 0, y: i, width: 240, height: 100}));
+    return {blocks: {languageVersion: 0, blocks: [start, ...events]}, variables, workspaceComments: notes};
+  }
+
+  // Whether a block's comment is saved: blocks that are an entry of their own
+  function canComment(blockType) {
+    return Boolean(BY_BLOCK[blockType]) || blockType === "math_change";
   }
 
   // Adds the screens, buttons, readables and macros a file names to `game`'s
@@ -157,7 +172,10 @@
   function chainOf(entries, ctx) {
     let next;
     for (const entry of [...entries].reverse()) {
-      const block = statementBlock(entry, ctx);
+      let block = statementBlock(entry, ctx);
+      // forever and stop take nothing under them: one that has something (a file
+      // written by hand) is kept as JSON, and saving says what's wrong
+      if (next && ENDS.has(block.type)) block = raw("m_raw", entry);
       if (next) block.next = next;
       next = {block};
     }
@@ -270,7 +288,9 @@
     const ctx = {names: new Map((state.variables || []).map(v => [v.id, v.name])), screen: null};
     const events = top.filter(block => block.type === "m_event");
     const blocks = [...stack(start && start.next), ...events];
-    return {entries: blocks.map(block => toEntry(block, ctx)), ids: blocks.map(block => block.id),
+    const notes = [...(state.workspaceComments || [])].filter(note => note.text)
+      .sort((a, b) => a.y - b.y || a.x - b.x).map(note => ({type: "note", text: note.text}));
+    return {entries: [...blocks.map(block => toEntry(block, ctx)), ...notes], ids: blocks.map(block => block.id),
             loose: top.length - events.length - (start ? 1 : 0)};
   }
 
@@ -301,7 +321,8 @@
       case "m_posval": return [f.X, f.Y];
       case "math_change": {  // Blockly's own "change x by n": saved as set x to x + n
         const name = ctx.names.get(f.VAR && f.VAR.id) ?? "";
-        return {type: "set", name, value: {reporter: "add", of: [
+        const comment = block.icons && block.icons.comment && block.icons.comment.text;
+        return {...(comment ? {comment} : {}), type: "set", name, value: {reporter: "add", of: [
           {reporter: "var", name}, inputValue((block.inputs || {}).DELTA, ctx) ?? 0]}};
       }
     }
@@ -355,5 +376,5 @@
     return toEntry(block, {names: new Map(variables.map(v => [v.id, v.name])), screen: null});
   }
 
-  Object.assign(exports, {macroToState, stateToMacro, statementInput, valueToEntry});
+  Object.assign(exports, {macroToState, stateToMacro, statementInput, valueToEntry, canComment});
 })(typeof module !== "undefined" ? module.exports : (window.MacroConvert = {}));

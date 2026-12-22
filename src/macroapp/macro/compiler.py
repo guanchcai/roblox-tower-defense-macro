@@ -5,10 +5,29 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "run",          "macro": "lobby_to_dungeon"}
     {"type": "if",           "condition": C, "then": [...], "else": [...]}   ("else" optional)
     {"type": "repeat_until", "condition": C, "do": [...]}
+    {"type": "forever",      "do": [...]}       until a stop (or the player's) ends it
     {"type": "screen",       "screen": "lobby", "do": [...]}
     {"type": "setting",      "kind": "number", "name": "money", "default": 500}   (see settings.py)
     {"type": "event",        "condition": C, "do": [...]}      only at the top of a file
+    {"type": "use_events",   "macro": "shared/disconnected"}  only at the top of a file
     {"type": "stop"}
+Nothing can come after a forever or a stop in the same list: it would never play.
+    {"type": "note",         "text": "..."}       a note for whoever reads it; does nothing
+    {"type": "made_at",      "size": "1963x1053"}  the window size its positions are
+                                                   pixels of; only at the top of a file
+
+Any entry can also have a "comment", which does nothing either.
+
+Macros can be in folders. The macro a run names is looked for in the folder of
+the file it's in, then in each folder above it up to the game's: a macro in
+"summer/" runs "summer/round" for "round", and its own copy of
+"summer/shared/reconnect" before the game's "shared/reconnect".
+
+A macro with positions in pixels (see has_positions) only lines up while Roblox
+is the size it was made at, so the app saves that size with it as "made_at".
+One without is flexible: it plays at whatever size Roblox is, as buttons and
+text are looked for. A flexible macro running one with a size plays at that
+size (see made_at); only two with different sizes can't play together.
 
 C is a condition object, e.g. {"condition": "button_visible", "screen": "lobby",
 "button": "play"} (see condition_registry). repeat_until checks C before each
@@ -22,6 +41,8 @@ event plays its "do" whenever C is met while its file is playing, interrupting
 what the file was doing, which then carries on. stop leaves the file it's in (in
 an event: the event's file), and what ran that file carries on. A file with
 either becomes one MACRO command; see player.py for how events are checked.
+use_events puts another file's events in this one, as if they were written
+here, so events can be shared; that file should have nothing but events.
 
 Other blocks become jumps, which count from themselves, so a compiled block works
 wherever it ends up in the list:
@@ -31,9 +52,13 @@ wherever it ends up in the list:
     +1      T...                        +1      B...
     +len(T)+1  Jump      -> +len(E)+1   +len(B)+1  Jump -> -(len(B)+1)
             E...
+                                        forever do [B]
+                                        +0      B...
+                                        +len(B) Jump -> -len(B)
 """
 import json
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Event, Jump, JumpIfNot,
                                     MacroBody, SetVar, StopMacro, commands_from_dict)
@@ -75,6 +100,84 @@ def compile_file(game_folder, name, chain=()):
     return commands
 
 
+def find_macro(game_folder, name, beside):
+    """The file, from the game folder, that a run of `name` in file `beside`
+    means (see the top of this file). `name` itself if there's none, for
+    compile_file to say so."""
+    here = PurePosixPath(beside).parent
+    for folder in (here, *here.parents):
+        found = (folder / name).as_posix()
+        if (game_folder / f"{found}.json").is_file():
+            return found
+    return name
+
+
+def made_at(game_folder, name):
+    """The window size ("1963x1053") macro `name` plays at: the one it, or a
+    macro it runs or uses the events of, is made at. Flexible macros (no
+    "made_at") don't count. None if none has one: it plays at any size.
+    Raises ValueError if two are made at different sizes."""
+    sizes = {}  # size: the first macro made at it
+    seen = set()
+
+    def visit(macro):
+        if macro in seen:
+            return
+        seen.add(macro)
+        try:
+            entries = json.loads((game_folder / f"{macro}.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return  # compile_file says what's wrong with it
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and entry.get("type") == "made_at":
+                sizes.setdefault(entry.get("size"), macro)
+        for other in _macros_named(entries):
+            visit(find_macro(game_folder, other, macro))
+
+    visit(name)
+    if len(sizes) > 1:
+        (first, by), (second, other) = list(sizes.items())[:2]
+        raise ValueError(f"{by} is made at {first} but {other} at {second}: macros that play "
+                         f"together have to be made at the same window size")
+    return next(iter(sizes), None)
+
+
+def _macros_named(value):
+    """The macros the "run" and "use_events" anywhere in `value` name."""
+    if isinstance(value, list):
+        return [name for item in value for name in _macros_named(item)]
+    if not isinstance(value, dict):
+        return []
+    named = [value["macro"]] if value.get("type") in ("run", "use_events") and \
+        isinstance(value.get("macro"), str) and value["macro"] else []
+    return named + _macros_named(list(value.values()))
+
+
+def has_positions(value):
+    """Whether macro entries have a position in pixels: a click or mouse at
+    "x", "y", or a position value like [100, 200] (also an offset added to one)."""
+    if isinstance(value, list):
+        if len(value) == 2 and all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in value):
+            return True
+        return any(has_positions(item) for item in value)
+    if isinstance(value, dict):
+        if value.get("type") in ("click", "mouse") and ("x" in value or "y" in value):
+            return True
+        # "of" is a list of values, not one: [3, 4] there adds two numbers
+        return any(any(has_positions(i) for i in item) if key == "of" and isinstance(item, list)
+                   else has_positions(item) for key, item in value.items())
+    return False
+
+
+def _is_size(size):
+    width, _, height = size.partition("x") if isinstance(size, str) else ("", "", "")
+    return width.isdigit() and height.isdigit()
+
+
+# Blocks that end the list they're in, and why
+ENDS = {"forever": "it never ends", "stop": "it ends the macro"}
+
+
 def compile_block(entries, game_folder, name, chain, path=""):
     """The commands for a list of entries from file `name`.
 
@@ -85,11 +188,14 @@ def compile_block(entries, game_folder, name, chain, path=""):
     for i, entry in enumerate(entries):
         where = f"{path}[{i}]" if path else str(i)
         try:
+            kind = entry.get("type") if isinstance(entry, dict) else None
+            if kind in ENDS and i < len(entries) - 1:
+                raise ValueError(f'nothing can come after "{kind}": {ENDS[kind]}')
             commands.extend(_compile_entry(entry, game_folder, name, chain, where))
         except _Located:
             raise  # from a block inside this one: it already says where
         except ValueError as error:
-            is_run = isinstance(entry, dict) and entry.get("type") == "run"
+            is_run = isinstance(entry, dict) and entry.get("type") in ("run", "use_events")
             # a run's own file and command are already in the message
             shown = "" if is_run else f" ({entry!r})"
             raise _Located(f"{name}, command {where}{shown}: {error}") from None
@@ -103,14 +209,18 @@ def _compile_entry(entry, game_folder, name, chain, where):
 
     match entry.get("type"):
         case "run":
-            other = entry.get("macro")
-            if not isinstance(other, str) or not other:
-                raise ValueError('"run" needs a "macro" naming the macro to run')
-            try:
-                return compile_file(game_folder, other, chain)
-            except ValueError as error:
-                # plain ValueError, so compile_block adds where this run is
-                raise ValueError(str(error)) from None
+            return _compile_other(entry, game_folder, name, chain)
+
+        case "use_events":
+            if "." in where:
+                raise ValueError('"use_events" goes at the top of a file, not inside another block')
+            other = _compile_other(entry, game_folder, name, chain)
+            body = other[0].info if len(other) == 1 and other[0].type == CommandType.MACRO else None
+            if body is None or body.commands or not body.events:
+                raise ValueError(f"{entry['macro']} should have nothing but events to be used like this")
+            found = find_macro(game_folder, entry["macro"], name)
+            return [Command(CommandType.EVENT, replace(event, source=event.source or f"{found}#{i}"))
+                    for i, event in enumerate(body.events)]
 
         case "if":
             condition = _condition(entry, game)
@@ -120,6 +230,10 @@ def _compile_entry(entry, game_folder, name, chain, where):
                 return [_jump_if_not(len(then_commands) + 1, condition), *then_commands]
             return [_jump_if_not(len(then_commands) + 2, condition), *then_commands,
                     _jump(len(else_commands) + 1), *else_commands]
+
+        case "forever":
+            do_commands = _block(entry, "do", game_folder, name, chain, where)
+            return [*do_commands, _jump(-len(do_commands))]
 
         case "screen":
             screen = entry.get("screen")
@@ -147,9 +261,31 @@ def _compile_entry(entry, game_folder, name, chain, where):
         case "stop":
             return [Command(CommandType.STOP, StopMacro())]
 
+        case "note":
+            return []
+
+        case "made_at":
+            if "." in where:
+                raise ValueError('"made_at" goes at the top of a file, not inside another block')
+            if not _is_size(entry.get("size")):
+                raise ValueError('"made_at" needs "size": the window size, like "1920x1080"')
+            return []
+
         case _:
             first, *rest = commands_from_dict(entry, game)
             return [first, *(replace(command, joined=True) for command in rest)]
+
+
+def _compile_other(entry, game_folder, name, chain):
+    """The commands of the file a "run" or "use_events" names."""
+    other = entry.get("macro")
+    if not isinstance(other, str) or not other:
+        raise ValueError(f'"{entry["type"]}" needs a "macro" naming another macro')
+    try:
+        return compile_file(game_folder, find_macro(game_folder, other, name), chain)
+    except ValueError as error:
+        # plain ValueError, so compile_block adds where this entry is
+        raise ValueError(str(error)) from None
 
 
 def _condition(entry, game):

@@ -4,9 +4,9 @@
 // Text, Number, Position, Boolean. A variable fits anywhere.
 //
 // `game` holds the dropdowns' choices for the open game: buttons and
-// readables as [screen, name] pairs, macro names, and screens named by files
-// but with nothing saved on them. The editor swaps its lists when another
-// game is opened.
+// readables as [screen, name] pairs, macro names, screens named by files
+// but with nothing saved on them, and the open macro's folder ("summer/").
+// The editor swaps its lists when another game is opened.
 //
 // Button, area and screen menus end with "New..." and "Forget..." entries,
 // done by the page through game.actions (see editor.js).
@@ -110,17 +110,39 @@
       }
     }
 
+    // A macro, named as "run" looks for it: from the open macro's folder if
+    // it's in it. Any name is kept, even one that isn't in the menu, so
+    // opening and saving a macro never changes which macro it runs
+    class MacroDropdown extends Blockly.FieldDropdown {
+      constructor(options) {
+        super(function () { return this.choices(); }, undefined, options);
+      }
+      static fromJson(options) {
+        return new this(options);
+      }
+      choices() {
+        const folder = game.folder || "";
+        const names = new Set(game.macros.map(m => m.startsWith(folder) ? m.slice(folder.length) : m));
+        if (this.getValue()) names.add(this.getValue());
+        return names.size ? [...names].map(m => [m, m]) : [["(none)", ""]];
+      }
+      doClassValidation_(value) {
+        return typeof value === "string" ? value : null;
+      }
+      getText_() {
+        return this.getValue() || super.getText_();
+      }
+    }
+
     Blockly.fieldRegistry.register("field_screen_item", ScreenItemDropdown);
+    Blockly.fieldRegistry.register("field_macro", MacroDropdown);
     Blockly.fieldRegistry.register("field_screen", ScreenDropdown);
     defineFrameRenderer(Blockly);
 
     const button = {type: "field_screen_item", name: "BUTTON", kind: "button", list: () => game.buttons};
     const area = {type: "field_screen_item", name: "AREA", kind: "readable", list: () => game.readables};
     const screen = {type: "field_screen", name: "SCREEN"};
-    const macro = {
-      type: "field_dropdown", name: "MACRO",
-      options: () => game.macros.length ? game.macros.map(m => [m, m]) : [["(none)", ""]],
-    };
+    const macro = {type: "field_macro", name: "MACRO"};
     const press = (down, up) => ({type: "field_dropdown", name: "PRESS", options: [[down, "down"], [up, "up"]]});
     const number = (name, value, extra) => ({type: "field_number", name, value, ...extra});
     const text = (name, value) => ({type: "field_input", name, text: value});
@@ -167,15 +189,20 @@
       statement("m_setting_position", VARIABLE, "setting %1 starts as x %2 y %3",
                 [variable, number("X", 0), number("Y", 0)], {tooltip: SETTING_TIP}),
 
-      statement("m_stop", CONTROL, "stop this macro", [],
-                {tooltip: "Ends this macro. If another macro ran it, that one carries on"}),
+      statement("m_stop", CONTROL, "stop this macro", [], {nextStatement: undefined,  // nothing after it plays
+                tooltip: "Ends this macro. If another macro ran it, that one carries on"}),
       statement("m_run", CONTROL, "run macro %1", [macro]),
+      statement("m_use_events", EVENT, "use events from %1", [macro], {
+        tooltip: 'Put it under "when macro plays": the "when" blocks of that macro happen in this one ' +
+                 "too, as if they were written here. That macro should have nothing else"}),
       statement("m_if", CONTROL, "if %1 then", [slot("COND", "Boolean")],
                 {message1: "%1", args1: [stack("THEN")]}),
       statement("m_if_else", CONTROL, "if %1 then", [slot("COND", "Boolean")],
                 {message1: "%1", args1: [stack("THEN")], message2: "else", message3: "%1", args3: [stack("ELSE")]}),
       statement("m_repeat_until", CONTROL, "repeat until %1", [slot("COND", "Boolean")],
                 {message1: "%1", args1: [stack("DO")]}),
+      statement("m_forever", CONTROL, "forever", [], {message1: "%1", args1: [stack("DO")], nextStatement: undefined,
+                tooltip: "Repeats what's inside until the macro stops, so nothing under it plays"}),
       statement("m_screen", SCREEN, "on screen %1", [screen],
                 {message1: "%1", args1: [stack("DO")],
                  tooltip: "Buttons and readables in here are on this screen unless they say otherwise"}),
@@ -331,6 +358,7 @@
     contents: [
       category("Events", EVENT, [
         block("m_event"),
+        block("m_use_events"),
       ]),
       category("Actions", ACTION, [
         block("m_click_text"),
@@ -352,6 +380,7 @@
         block("m_if"),
         block("m_if_else"),
         block("m_repeat_until"),
+        block("m_forever"),
         block("m_run"),
         block("m_stop"),
       ]),

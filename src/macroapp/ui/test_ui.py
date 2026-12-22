@@ -22,6 +22,8 @@ import tkinter as tk
 
 from pynput import keyboard
 
+from macroapp.game_profile import size_key
+from macroapp.macro.compiler import has_positions
 from macroapp.macro.loader import Macro
 from macroapp.paths import MACROS_DIR
 from macroapp.macro.player import TaskState
@@ -124,6 +126,9 @@ class TestUI:
             self.mode = "idle"
             recording = self.recorder.stop().trimmed(TRIM_MS)
             entries = recording.to_macro()
+            window = get_roblox_area()
+            if window is not None and has_positions(entries):  # clicks are pixels of this size
+                entries.append({"type": "made_at", "size": size_key(window)})
             path = MACROS_DIR / GAME / f"{NAME}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -147,6 +152,10 @@ class TestUI:
         except ValueError as error:
             self.set_info(f"Couldn't load the recording: {error}")
             return
+        problem = self.macro.fit_roblox()
+        if problem:
+            self.set_info(problem)
+            return
         self.task = self.macro.play_macro()
         if self.task is None:
             self.set_info("The recording is empty")
@@ -161,6 +170,10 @@ class TestUI:
             self.macro.load_commands(PRESET_GAME, None, PRESET_NAME)
         except (ValueError, OSError) as error:
             self.set_info(f"Couldn't load the preset: {error}")
+            return
+        problem = self.macro.fit_roblox()
+        if problem:
+            self.set_info(problem)
             return
         if not focus_roblox():
             self.set_info("Couldn't bring Roblox to the front: is it open?")

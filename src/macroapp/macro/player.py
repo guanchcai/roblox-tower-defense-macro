@@ -487,6 +487,10 @@ class MacroPlayer():
         if task.watching or task.pending is not None or task.state in (TaskState.DONE, TaskState.PAUSED):
             return
         events = [(scope, event) for scope in self._scopes(task) for event in scope.events]
+        # a shared event used by a macro and one it runs happens in the inner one only
+        inner = {event.source: i for i, (_, event) in enumerate(events) if event.source}
+        events = [(scope, event) for i, (scope, event) in enumerate(events)
+                  if event.source is None or inner[event.source] == i]
         if not events:
             return
         if task.event_rest > now():

@@ -1,6 +1,7 @@
 """Conditions on values (see reporter.py), e.g. a variable or setting."""
-from macroapp.macro.conditions import Condition, ReadNumber
-from macroapp.macro.reporter import (MTypes, NotFound, Variable, _is_number, reporter_from_entry)
+from macroapp.macro.conditions import (Condition, ReadNumber, RememberedText, find_anywhere,
+                                       shared_reader)
+from macroapp.macro.reporter import (Constant, MTypes, NotFound, Variable, _is_number, reporter_from_entry)
 from macroapp.vision.text_match import squash
 
 
@@ -45,6 +46,46 @@ class Compare(Condition):
         if isinstance(a, str) and isinstance(b, str) and self.op in self.TEXT_OPS:
             return self.OPS[self.op](squash(a), squash(b))
         raise ValueError(f"can't compare {a!r} {self.op} {b!r}")
+
+
+class TextVisible(Condition):
+    """Registered as "text_visible": {"condition": "text_visible", "text": R}.
+    Met while the text shows in the Roblox window. Once found, it's looked for
+    where it was (see RememberedText). "screen" is optional, and keeps a text
+    that's on several screens apart: a "screen" block fills it in.
+
+    A text that's worked out, like a variable's, isn't remembered: each check
+    reads the whole window, up to several seconds while it isn't there.
+    """
+
+    def __init__(self, text, remembered=None):
+        super().__init__()
+        self.text = text  # a text or number reporter
+        self.remembered = remembered  # a RememberedText, if it's always the same text
+
+    @classmethod
+    def from_entry(cls, entry, game):
+        text = reporter_from_entry(entry.get("text"), game, (MTypes.TEXT, MTypes.NUMBER))
+        if isinstance(text, Constant) and not squash(str(text.value)):
+            raise ValueError('"text_visible" needs "text": the text to look for')
+        if not game:
+            raise ValueError('"text_visible" needs to know the game (load it with Macro.load_commands)')
+        shared_reader()  # start the OCR now, as FindText does
+        if isinstance(text, Constant):
+            return cls(text, RememberedText(game, entry.get("screen") or "", str(text.value)))
+        return cls(text)
+
+    def is_met(self, variables=None):
+        if self.remembered is not None:
+            return self.remembered.is_there()
+        try:
+            text = str(self.text.report(variables or {}))
+        except NotFound:
+            return False
+        return bool(squash(text)) and find_anywhere(text) is not None
+
+    def __str__(self):
+        return f"text {self.remembered.text!r} on screen" if self.remembered else "text on screen"
 
 
 class IsTrue(Condition):

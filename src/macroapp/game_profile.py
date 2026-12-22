@@ -16,6 +16,11 @@ A file looks like this:
         "1920x1080": {
           "in_game": {"coins": {"x": 1650, "y": 40, "w": 200, "h": 36}}
         }
+      },
+      "texts": {
+        "1920x1080": {
+          "in_game": {"Victory": {"x": 860, "y": 200, "w": 200, "h": 60}}
+        }
       }
     }
 
@@ -28,6 +33,9 @@ A file looks like this:
 - readables: areas that show a changing value (coins, the wave number), per
              window size and screen, relative to the window. There's no fixed
              text to search for, so they're set by hand (set_readable).
+- texts:     where each text a "text on screen" condition looks for was last
+             found, per window size and screen ("" if the macro doesn't say).
+             Filled in as they're found.
 
 Positions are kept per window size because a game's layout doesn't scale
 evenly (lists wrap, things get pushed around), so a position seen at one size
@@ -46,11 +54,12 @@ def size_key(window):
 
 
 class GameProfile:
-    def __init__(self, game, buttons=None, positions=None, readables=None):
+    def __init__(self, game, buttons=None, positions=None, readables=None, texts=None):
         self.game = game
         self.buttons = {screen: dict(names) for screen, names in (buttons or {}).items()}
         self.positions = _copy_sizes(positions)
         self.readables = _copy_sizes(readables)
+        self.texts = _copy_sizes(texts)
 
     @staticmethod
     def path_for(game):
@@ -69,7 +78,7 @@ class GameProfile:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             profile = cls(game, data.get("buttons"), data.get("positions"),
-                          data.get("readables"))
+                          data.get("readables"), data.get("texts"))
             profile._check()
         except (json.JSONDecodeError, AttributeError, TypeError, ValueError) as error:
             raise ValueError(f"{path.name}: {error}") from None
@@ -84,7 +93,7 @@ class GameProfile:
         path = self.path_for(self.game)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {"buttons": self.buttons, "positions": self.positions,
-                "readables": self.readables}
+                "readables": self.readables, "texts": self.texts}
         temp = path.with_suffix(".json.tmp")
         with open(temp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
@@ -132,6 +141,20 @@ class GameProfile:
         screens = self.positions.setdefault(size_key(window), {})
         screens.setdefault(screen, {})[name] = _relative(area, window)
 
+    def get_text(self, screen, text, window):
+        """Where `text` was last found in a window this size, in screen
+        coordinates, or None if it never was."""
+        box = self.texts.get(size_key(window), {}).get(screen, {}).get(text)
+        if box is None:
+            return None
+        return Area(text, window.x + box["x"], window.y + box["y"], box["w"], box["h"],
+                    AreaType.READABLE, text)
+
+    def update_text(self, screen, text, area, window):
+        """Remember that `text` was found at `area` in `window`. Doesn't save."""
+        screens = self.texts.setdefault(size_key(window), {})
+        screens.setdefault(screen, {})[text] = _relative(area, window)
+
     def has_readable(self, screen, name):
         """Whether `name` on `screen` has an area set at any window size."""
         return any(name in screens.get(screen, {}) for screens in self.readables.values())
@@ -176,12 +199,13 @@ class GameProfile:
                     if set(box) != {"x", "y", "w", "h"}:
                         raise ValueError(f"position of {name!r} on {screen!r} at {size} "
                                          f"needs x, y, w and h")
-        for size, screens in self.readables.items():
-            for screen, areas in screens.items():
-                for name, box in areas.items():
-                    if set(box) != {"x", "y", "w", "h"}:
-                        raise ValueError(f"readable {name!r} on {screen!r} at {size} "
-                                         f"needs x, y, w and h")
+        for kind, sizes in (("readable", self.readables), ("text", self.texts)):
+            for size, screens in sizes.items():
+                for screen, areas in screens.items():
+                    for name, box in areas.items():
+                        if set(box) != {"x", "y", "w", "h"}:
+                            raise ValueError(f"{kind} {name!r} on {screen!r} at {size} "
+                                             f"needs x, y, w and h")
 
 
 def _remove(screens, screen, name):

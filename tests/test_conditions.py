@@ -22,7 +22,7 @@ from macroapp.macro.loader import Macro
 from macroapp.vision.area import Area, AreaType
 from macroapp.macro.command import (CommandType, PressType,
                                 commands_from_dict, DEFAULT_FIND_MS, DEFAULT_HOLD_MS)
-from macroapp.macro.condition_registry import CONDITIONS
+from macroapp.macro.condition_registry import CONDITIONS, condition_from_entry
 from macroapp.macro.conditions import FindText, SEARCH_PADDING
 
 WINDOW = Area("Roblox", 1000, 100, 1920, 1080, AreaType.READABLE)
@@ -357,6 +357,66 @@ class TestLoadClickText(FindTextTest):
             Macro().load_commands("tower", None, "go")
         self.assertIn("go, command 0", str(caught.exception))
         self.assertIn("no button called 'shop'", str(caught.exception))
+
+
+class TestTextVisible(FindTextTest):
+    def visible(self, text, variables=None):
+        return condition_from_entry({"condition": "text_visible", "text": text}, "tower").is_met(variables)
+
+    def test_anywhere_in_the_window(self):
+        self.reader.screen = [text_box("Victory!", 1800, 700)]
+        self.assertTrue(self.visible("victory"))
+        self.assertFalse(self.visible("Defeat"))
+
+    def test_text_from_a_variable(self):
+        self.reader.screen = [text_box("Mage", 1800, 700)]
+        tower = {"reporter": "var", "name": "tower"}
+        self.assertTrue(self.visible(tower, {"tower": "Mage"}))
+        self.assertFalse(self.visible(tower, {"tower": ""}))
+
+    def test_not_met_while_roblox_isnt_open(self):
+        self.window = None
+        self.assertFalse(self.visible("Victory"))
+
+    def test_remembers_where_it_was(self):
+        self.reader.screen = [text_box("Victory", 1800, 700)]
+        self.visible("Victory")
+        self.assertEqual(gameProfile.GameProfile.load("tower").texts,
+                         {"1920x1080": {"": {"Victory": {"x": 800, "y": 600, "w": 100, "h": 40}}}})
+        self.reader.reads.clear()
+        self.assertTrue(self.visible("Victory"))
+        self.reader.screen = []
+        self.assertFalse(self.visible("Victory"))
+        p = SEARCH_PADDING
+        self.assertEqual(self.reader.reads, [(1800 - p, 700 - p, 100 + 2 * p, 40 + 2 * p)] * 2)
+
+    def test_looks_everywhere_again_after_a_while(self):
+        self.reader.screen = [text_box("Victory", 1800, 700)]
+        self.visible("Victory")
+        self.reader.screen = [text_box("Victory", 1200, 300)]
+        condition = condition_from_entry({"condition": "text_visible", "text": "Victory"}, "tower")
+        with mock.patch.object(waitCondition.time, "monotonic") as clock:
+            clock.return_value = 100.0
+            self.assertFalse(condition.is_met())
+            clock.return_value += waitCondition.LOOK_EVERYWHERE_EVERY + 1
+            self.assertTrue(condition.is_met())
+            self.assertTrue(condition.is_met())
+        self.assertEqual(self.reader.reads.count(self.whole_window()), 2)
+
+    def test_screens_are_remembered_apart(self):
+        self.reader.screen = [text_box("Play", 1800, 700)]
+        for screen in ("lobby", "in_game"):
+            condition_from_entry({"condition": "text_visible", "text": "Play", "screen": screen}, "tower").is_met()
+        self.assertEqual(self.reader.reads, [self.whole_window()] * 2)
+
+    def test_needs_a_text(self):
+        for text in ("", "  ", None, [1, 2]):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.visible(text)
+
+    def test_says_what_it_waits_for(self):
+        self.assertEqual(str(condition_from_entry({"condition": "text_visible", "text": "Play"}, "tower")),
+                         "text 'Play' on screen")
 
 
 class TestButtonVisible(FindTextTest):

@@ -187,12 +187,14 @@ class TestScreen(CompilerTest):
             {"type": "if", "condition": {"condition": "number", "area": "coins"}, "then": [
                 {"type": "click", "at": {"reporter": "position_of", "button": "x", "screen": "other"}}]},
             {"type": "screen", "screen": "end", "do": [{"type": "click_text", "button": "next"}]},
+            {"type": "wait_until", "condition": "text_visible", "text": "Play"},
         ]
         self.assertEqual(compiler._on_screen(inside, "lobby"), [
             {"type": "click_text", "button": "play", "screen": "lobby"},
             {"type": "if", "condition": {"condition": "number", "area": "coins", "screen": "lobby"}, "then": [
                 {"type": "click", "at": {"reporter": "position_of", "button": "x", "screen": "other"}}]},
             {"type": "screen", "screen": "end", "do": [{"type": "click_text", "button": "next"}]},
+            {"type": "wait_until", "condition": "text_visible", "text": "Play", "screen": "lobby"},
         ])
 
     def test_errors_name_the_place_inside(self):

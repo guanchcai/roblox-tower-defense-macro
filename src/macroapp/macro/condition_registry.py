@@ -5,12 +5,13 @@ and "and" / "or" / "not" need condition_from_entry to build their parts.
 """
 from macroapp.macro.conditions import Condition, FindText, ReadNumber, ReadText
 from macroapp.macro.logical_operations import ConditionAnd, ConditionNot, ConditionOr
-from macroapp.macro.value_conditions import Compare, IsTrue
+from macroapp.macro.value_conditions import Compare, IsTrue, TextVisible
 
 # Register new Condition classes here; each builds itself with from_entry.
 CONDITIONS = {
     "always": Condition,           # met straight away
     "button_visible": FindText,    # needs "screen" and "button"
+    "text_visible": TextVisible,   # "text": R, and "screen" (optional)
     "number": ReadNumber,          # needs "screen", "area", "op" (== != < <= > >=), "value"
     "text": ReadText,              # needs "screen", "area", "op" (contains, equals), "value"
     "compare": Compare,            # "of": [R, R] (see reporter.py), "op" (== != < <= > >=)

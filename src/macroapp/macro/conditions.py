@@ -221,6 +221,47 @@ def _find_in(region, text, loose=False):
     return None
 
 
+LOOK_EVERYWHERE_EVERY = 30.0  # seconds
+
+
+class RememberedText:
+    """Looks for a text whose place isn't known: in the whole window until it's
+    found once, then only where that was (saved in data/memory/<game>.json),
+    which is much quicker. In case it shows somewhere else now, it still looks
+    everywhere after every LOOK_EVERYWHERE_EVERY seconds of not finding it."""
+
+    def __init__(self, game, screen, text):
+        self.game = game
+        self.screen = screen
+        self.text = text
+        self._missing_since = None  # when it was first not there, or last looked for everywhere
+
+    def is_there(self):
+        from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
+        window = get_roblox_area()
+        if window is None:
+            return False
+        spot = GameProfile.load(self.game).get_text(self.screen, self.text, window)
+        if spot is not None:
+            region = _padded(spot, window)
+            if region is not None and _find_in(region, self.text, loose=True):
+                self._missing_since = None
+                return True
+            if self._missing_since is None:
+                self._missing_since = time.monotonic()
+            if time.monotonic() - self._missing_since < LOOK_EVERYWHERE_EVERY:
+                return False
+
+        found = _find_in(window, self.text)
+        self._missing_since = time.monotonic() if found is None else None
+        if found is None:
+            return False
+        profile = GameProfile.load(self.game)  # again: the search took a while
+        profile.update_text(self.screen, self.text, found, window)
+        profile.save()
+        return True
+
+
 def readable_from_entry(entry, game):
     """The "screen" and "area" of an entry naming one of the game's readables.
     Checks the area exists now, so a typo shows when the macro loads."""

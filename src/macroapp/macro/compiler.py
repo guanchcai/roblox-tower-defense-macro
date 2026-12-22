@@ -153,7 +153,8 @@ def _on_screen(value, screen):
     if not isinstance(value, dict) or value.get("type") == "screen":
         return value
     value = {key: _on_screen(item, screen) for key, item in value.items()}
-    if ("button" in value or "area" in value) and "screen" not in value:
+    named = "button" in value or "area" in value or value.get("condition") == "text_visible"
+    if named and "screen" not in value:
         value["screen"] = screen
     return value
 

@@ -104,6 +104,78 @@ class TestBiggestFirst(unittest.TestCase):
         self.assertEqual(got[0].x, 105)
 
 
+class TestWindowText(unittest.TestCase):
+    """read_window_biggest_first shares what it read for WINDOW_TEXT_AGE seconds,
+    and after that keeps the texts of boxes that haven't moved."""
+
+    REGION = (1000, 500, 400, 300)
+
+    def setUp(self):
+        self.engine = FakeEngine(list(BOXES))
+        self.reader = reader_with(self.engine)
+        self.clock = 0.0
+        for patcher in (mock.patch.object(screenReader.time, "monotonic", lambda: self.clock),
+                        mock.patch.object(self.reader, "capture", lambda *region: self.engine.image())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def read(self, stop_at=None):
+        """The texts read, stopping after `stop_at` like a search that found it."""
+        texts = []
+        for box in self.reader.read_window_biggest_first(*self.REGION):
+            texts.append(box.content)
+            if box.content == stop_at:
+                break
+        return texts
+
+    def finds(self):
+        return sum(call["use_det"] and not call["use_rec"] for call in self.engine.calls)
+
+    def test_reads_share_one_picture(self):
+        self.assertEqual(self.read(stop_at="Play"), ["Play"])
+        self.clock = 1.9
+        self.assertEqual(self.read(), ["Play", "medium", "small"])
+        self.assertEqual(self.engine.recognised, ["Play", "medium", "small"])  # Play read once
+        self.assertEqual(self.finds(), 1)
+
+    def test_in_screen_coordinates(self):
+        box = next(self.reader.read_window_biggest_first(*self.REGION))
+        self.assertEqual((box.x, box.y, box.w, box.h), (1100, 550, 120, 60))
+
+    def test_later_keeps_the_text_of_boxes_still_there(self):
+        self.read()
+        self.engine.boxes = [BOXES[0], BOXES[1], (250, 150, 100, 30, "new", 0.9)]  # medium gone
+        self.engine.recognised.clear()
+        self.clock = 2.0
+        self.assertEqual(self.read(), ["Play", "new", "small"])
+        self.assertEqual(self.engine.recognised, ["new"])
+        self.assertEqual(self.finds(), 2)
+
+    def test_a_box_that_moved_is_read_again(self):
+        x, y, w, h, text, confidence = BOXES[1]
+        for dx, read_again in [(3, False), (4, True)]:
+            with self.subTest(dx=dx):
+                self.engine.boxes, self.reader._seen = list(BOXES), None
+                self.read()
+                self.engine.boxes = [(x + dx, y, w, h, text, confidence)]
+                self.engine.recognised.clear()
+                self.clock += 2
+                self.read()
+                self.assertEqual(self.engine.recognised, ["Play"] if read_again else [])
+
+    def test_another_region_starts_again(self):
+        self.read()
+        self.engine.recognised.clear()
+        list(self.reader.read_window_biggest_first(0, 0, 400, 300))
+        self.assertEqual(self.engine.recognised, ["Play", "medium", "small"])
+
+    def test_low_confidence_read_once_and_skipped(self):
+        self.engine.boxes.append((250, 150, 100, 80, "smudge", 0.2))
+        self.assertNotIn("smudge", self.read())
+        self.assertNotIn("smudge", self.read())
+        self.assertEqual(self.engine.recognised.count("smudge"), 1)
+
+
 class SizeEngine(FakeEngine):
     """A FakeEngine that remembers the size of the last picture it was given."""
     def __call__(self, image, **kwargs):

@@ -68,13 +68,15 @@ class FindText(Condition):
     the Area its text was read in, for the click that follows (see click_text
     in command.commands_from_dict), and `position` its middle in the window.
 
-    Each check takes a new screenshot (the last click may have changed the
-    screen) and looks in one place:
+    Each check looks in one place:
       - if the button was found before at this window size: only there, plus
-        a margin. Not there means not met; the player checks again until
-        its time runs out.
+        a margin, in a new screenshot (the last click may have changed the
+        screen). Not there means not met; the player checks again until its
+        time runs out.
       - if it never was: the whole window, storing where it was found so
-        later checks only look there.
+        later checks only look there. Whole-window searches share what they
+        read for up to WINDOW_TEXT_AGE seconds (see
+        ScreenReader.read_window_biggest_first), so the window may be that old.
 
     Registered as "button_visible", and also made by click_text.
     """
@@ -161,10 +163,9 @@ class FindText(Condition):
         loose (see text_match), as the place already says it's the button and
         OCR misreads small pictures more ("Play" as "lay").
         """
-        reader = shared_reader()
         boxes = []
         with _read_lock:
-            reading = reader.read_biggest_first(region.x, region.y, region.w, region.h)
+            reading = _reading(region, whole_window=stored is None)
             try:
                 for box in reading:
                     boxes.append(box)
@@ -196,20 +197,30 @@ def find_anywhere(text):
     its middle, from the window's top left. None if it isn't there.
 
     Reads the whole window, biggest text first, and stops at the first match,
-    like FindText's first search. Nothing is saved: the text can be anything,
-    so there's no button to save it for.
+    like FindText's first search (and shares what it reads with it, see
+    _reading). Nothing is saved: the text can be anything, so there's no
+    button to save it for.
     """
     from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
     window = get_roblox_area()
-    found = None if window is None else _find_in(window, text)
+    found = None if window is None else _find_in(window, text, whole_window=True)
     return None if found is None else _position(found, window)
 
 
-def _find_in(region, text, loose=False):
-    """The Area `region` reads `text` in, or None. Stops reading at the first match."""
+def _reading(region, whole_window=False):
+    """The boxes of text in `region`, biggest first (see ScreenReader.read_biggest_first).
+    Whole-window reads share what they saw for a moment (see read_window_biggest_first)."""
+    reader = shared_reader()
+    read = reader.read_window_biggest_first if whole_window else reader.read_biggest_first
+    return read(region.x, region.y, region.w, region.h)
+
+
+def _find_in(region, text, loose=False, whole_window=False):
+    """The Area `region` reads `text` in, or None. Stops reading at the first match.
+    `whole_window` says `region` is the Roblox window (see _reading)."""
     boxes = []
     with _read_lock:
-        reading = shared_reader().read_biggest_first(region.x, region.y, region.w, region.h)
+        reading = _reading(region, whole_window)
         try:
             for box in reading:
                 boxes.append(box)
@@ -252,7 +263,7 @@ class RememberedText:
             if time.monotonic() - self._missing_since < LOOK_EVERYWHERE_EVERY:
                 return False
 
-        found = _find_in(window, self.text)
+        found = _find_in(window, self.text, whole_window=True)
         self._missing_since = time.monotonic() if found is None else None
         if found is None:
             return False

@@ -52,6 +52,8 @@ class FakeReader:
             self.boxes_read += 1
             yield box
 
+    read_window_biggest_first = read_biggest_first  # what it remembers is tested in test_screen_reader
+
 
 class FindTextTest(unittest.TestCase):
     def setUp(self):

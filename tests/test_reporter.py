@@ -27,6 +27,7 @@ class ReporterTest(ReadableTest):
         def read_biggest_first(x, y, w, h, **kwargs):
             yield from self.reader.read_area(text_box("", x, y, w, h))
         self.reader.read_biggest_first = read_biggest_first
+        self.reader.read_window_biggest_first = read_biggest_first
 
     def report(self, entry, wanted=tuple(MTypes), variables=None):
         return reporter_from_entry(entry, "tower", wanted).report(variables or {})

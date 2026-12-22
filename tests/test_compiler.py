@@ -149,6 +149,9 @@ class TestShape(CompilerTest):
         self.assertEqual(self.shape(self.load([forever([wait(1), wait(2)])])),
                          ["wait 1", "wait 2", "jump -2"])
 
+    def test_empty_forever_waits(self):
+        self.assertEqual(self.shape(self.load([forever([])])), [f"wait {compiler.IDLE_MS}", "jump -1"])
+
     def test_empty_repeat_until(self):
         self.assertEqual(self.shape(self.load([repeat_until(cond(True), [])])),
                          ["jump_if_not +2", "jump -1"])

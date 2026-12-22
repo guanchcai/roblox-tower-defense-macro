@@ -5,7 +5,8 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "run",          "macro": "lobby_to_dungeon"}
     {"type": "if",           "condition": C, "then": [...], "else": [...]}   ("else" optional)
     {"type": "repeat_until", "condition": C, "do": [...]}
-    {"type": "forever",      "do": [...]}       until a stop (or the player's) ends it
+    {"type": "forever",      "do": [...]}       until a stop (or the player's) ends it; an
+                                                 empty one waits, so the file's events can happen
     {"type": "screen",       "screen": "lobby", "do": [...]}
     {"type": "setting",      "kind": "number", "name": "money", "default": 500}   (see settings.py)
     {"type": "event",        "condition": C, "do": [...]}      only at the top of a file
@@ -28,6 +29,8 @@ is the size it was made at, so the app saves that size with it as "made_at".
 One without is flexible: it plays at whatever size Roblox is, as buttons and
 text are looked for. A flexible macro running one with a size plays at that
 size (see made_at); only two with different sizes can't play together.
+Reading areas are drawn per size too, so a macro only plays at a size where
+the areas it reads are all drawn (see readables_used, and Macro.fit_roblox).
 
 C is a condition object, e.g. {"condition": "button_visible", "screen": "lobby",
 "button": "play"} (see condition_registry). repeat_until checks C before each
@@ -61,7 +64,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Event, Jump, JumpIfNot,
-                                    MacroBody, SetVar, StopMacro, commands_from_dict)
+                                    MacroBody, SetVar, StopMacro, WaitCommand, commands_from_dict)
 from macroapp.macro.condition_registry import condition_from_entry
 from macroapp.macro.logical_operations import ConditionNot
 from macroapp.macro.settings import load_picked, setting_from_entry
@@ -118,28 +121,56 @@ def made_at(game_folder, name):
     "made_at") don't count. None if none has one: it plays at any size.
     Raises ValueError if two are made at different sizes."""
     sizes = {}  # size: the first macro made at it
-    seen = set()
-
-    def visit(macro):
-        if macro in seen:
-            return
-        seen.add(macro)
-        try:
-            entries = json.loads((game_folder / f"{macro}.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return  # compile_file says what's wrong with it
-        for entry in entries if isinstance(entries, list) else []:
+    for macro, entries in _files(game_folder, name):
+        for entry in entries:
             if isinstance(entry, dict) and entry.get("type") == "made_at":
                 sizes.setdefault(entry.get("size"), macro)
-        for other in _macros_named(entries):
-            visit(find_macro(game_folder, other, macro))
-
-    visit(name)
     if len(sizes) > 1:
         (first, by), (second, other) = list(sizes.items())[:2]
         raise ValueError(f"{by} is made at {first} but {other} at {second}: macros that play "
                          f"together have to be made at the same window size")
     return next(iter(sizes), None)
+
+
+def readables_used(game_folder, name):
+    """The reading areas, as (screen, area), that macro `name` and the macros it
+    runs or uses the events of read."""
+    used = set()
+
+    def look(value, screen):
+        if isinstance(value, list):
+            for item in value:
+                look(item, screen)
+        elif isinstance(value, dict):
+            if value.get("type") == "screen":  # its "do" is on its screen (see _on_screen)
+                screen = value.get("screen")
+            if isinstance(value.get("area"), str) and value.get("screen", screen):
+                used.add((value.get("screen", screen), value["area"]))
+            for item in value.values():
+                look(item, screen)
+
+    for _, entries in _files(game_folder, name):
+        look(entries, None)
+    return sorted(used)
+
+
+def _files(game_folder, name, seen=None):
+    """(name, entries) of macro `name` and of every macro it runs or uses the
+    events of, each once. Ones that won't load are left out: compile_file
+    says what's wrong with them."""
+    seen = set() if seen is None else seen
+    if name in seen:
+        return
+    seen.add(name)
+    try:
+        entries = json.loads((game_folder / f"{name}.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(entries, list):
+        return
+    yield name, entries
+    for other in _macros_named(entries):
+        yield from _files(game_folder, find_macro(game_folder, other, name), seen)
 
 
 def _macros_named(value):
@@ -232,7 +263,8 @@ def _compile_entry(entry, game_folder, name, chain, where):
                     _jump(len(else_commands) + 1), *else_commands]
 
         case "forever":
-            do_commands = _block(entry, "do", game_folder, name, chain, where)
+            # empty: wait instead, or it would jump to itself as fast as it can
+            do_commands = _block(entry, "do", game_folder, name, chain, where) or [_idle()]
             return [*do_commands, _jump(-len(do_commands))]
 
         case "screen":
@@ -316,6 +348,13 @@ def _on_screen(value, screen):
     if named and "screen" not in value:
         value["screen"] = screen
     return value
+
+
+IDLE_MS = 100  # how long an empty forever waits each time round
+
+
+def _idle():
+    return Command(CommandType.WAIT, WaitCommand(IDLE_MS))
 
 
 def _jump(offset):

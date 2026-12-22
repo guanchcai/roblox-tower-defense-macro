@@ -228,3 +228,6 @@ data/settings/
 
 # Recordings saved by the test UI
 data/macros/test/last_recording.json
+
+# Macros and folders deleted in the app, kept in case they are wanted back
+data/trash/

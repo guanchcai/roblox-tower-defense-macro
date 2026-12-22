@@ -241,6 +241,44 @@ class TestFitRoblox(LoadTest):
             self.load("both")
 
 
+class TestReadablesDrawn(LoadTest):
+    """A flexible macro plays at a size where the areas it reads are drawn."""
+
+    def setUp(self):
+        super().setUp()
+        for patcher in (mock.patch.object(gameProfile, "MEMORY_DIR", self.root / "memory"),
+                        mock.patch("macroapp.macro.conditions.shared_reader")):  # no OCR
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        profile = GameProfile("game")
+        profile.set_readable("in_game", "coins", Area("coins", 10, 10, 50, 20, AreaType.READABLE),
+                             roblox(1963, 1053))
+        profile.save()
+        read = {"type": "set", "name": "c", "value": {"reporter": "read_number", "area": "coins"}}
+        self.write("reads", [{"type": "screen", "screen": "in_game", "do": [read]}])
+        self.write("main", [wait(10), {"type": "run", "macro": "reads"}])
+        self.load("main")
+
+    def fit(self, now):
+        with mock.patch("macroapp.vision.roblox_window.get_roblox_area", return_value=now), \
+                mock.patch("macroapp.vision.roblox_window.resize_roblox") as resize:
+            problem = self.macro.fit_roblox()
+        resize.assert_not_called()  # it's flexible: it's checked, not resized
+        return problem
+
+    def test_finds_the_areas_of_macros_it_runs(self):
+        self.assertEqual(self.macro.readables, [("in_game", "coins")])
+        self.assertIsNone(self.macro.size)
+
+    def test_plays_where_they_are_drawn(self):
+        self.assertIsNone(self.fit(roblox(1963, 1053)))
+
+    def test_says_which_are_not_drawn_at_this_size(self):
+        problem = self.fit(roblox(1280, 720))
+        self.assertIn("Roblox is 1280x720", problem)
+        self.assertIn("coins on in_game (drawn at 1963x1053)", problem)
+
+
 class TestPlay(LoadTest):
     def setUp(self):
         super().setUp()

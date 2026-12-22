@@ -282,23 +282,27 @@ class MacroPlayer():
                     self.ct.key_up(info.key)
                     task.held_keys.pop(info.key, None)
             case InputType.MOUSE:
-                if info.var is not None:
+                if info.target is not None:
+                    if info.target.found is None:
+                        return  # click_text whose button wasn't found: never click blindly
+                    at = info.target.found.center  # where it was found, on the screen already
+                elif info.var is not None:
                     position = task.variables.get(info.var)
                     try:
                         x, y = (round(n) for n in position)
                     except (TypeError, ValueError):
                         self._fail(task, f"{info.var!r} should be a position, not {position!r}")
                         return
-                elif info.target is None:
-                    x, y = info.x, info.y
-                elif info.target.found is not None:
-                    x, y = info.target.found.center  # click_text: where it was found
+                    at = self.ct.to_screen(x, y)
                 else:
-                    return  # click_text whose button wasn't found: never click blindly
-                self.ct.move_mouse(x, y)
+                    at = self.ct.to_screen(info.x, info.y)
+                if at is None:
+                    self._fail(task, "couldn't see Roblox to click in it: is it open and not minimised?")
+                    return
+                self.ct.move_mouse(*at)
                 if info.press_type == PressType.DOWN:
                     self.ct.mouse_down()
-                    task.mouse_down_at = (x, y)
+                    task.mouse_down_at = at
                 else:
                     self.ct.mouse_up()
                     task.mouse_down_at = None

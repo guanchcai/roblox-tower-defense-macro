@@ -184,6 +184,22 @@ class TestActions(PlayerTest):
         self.assertEqual(self.ct.events[2][1:], ("move_mouse", (7, 8)))
         self.assertEqual(self.ct.events[3][1:], ("mouse_up", ((7, 8),)))
 
+    def test_positions_are_from_the_roblox_windows_corner(self):
+        self.ct.corner = (100, 40)
+        task = self.player.play([click(5, 6), wait(200), release(5, 6)])
+        self.sleep_until(0.1)
+        self.ct.corner = (300, 50)  # the window moved while it plays
+        self.wait_for(task)
+        self.assertEqual([args for _, name, args in self.ct.events if name == "move_mouse"],
+                         [(105, 46), (305, 56)])
+
+    def test_stops_instead_of_clicking_when_roblox_isnt_open(self):
+        self.ct.corner = None
+        task = self.player.play([click(5, 6), key_down("e")])
+        self.wait_for(task)
+        self.assertEqual(self.ct.events, [])
+        self.assertIn("couldn't see Roblox", task.error)
+
     def test_empty_macro_finishes(self):
         task = self.player.play([])
         self.wait_for(task)

@@ -17,7 +17,7 @@ MODIFIER_KEYS = {
 
 @dataclass(frozen=True, eq=False)
 class Screenshot:
-    x: int  # where the image's top-left corner was on the screen
+    x: int  # where the image's top-left corner was, from the Roblox window's
     y: int
     image: np.ndarray  # BGR, ready for ScreenReader.read_image(image, x, y)
 
@@ -86,7 +86,7 @@ class Recording:
         macro takes as long as the recording, but is held at least DEFAULT_HOLD_MS (or its
         real hold, if shorter) so the game doesn't miss it.
 
-        Positions are absolute screen coordinates, the same as in the recording.
+        Positions are from the top left of the Roblox window, as in the recording.
         """
         entries = []
         last_time = 0  # when the previous entry finished

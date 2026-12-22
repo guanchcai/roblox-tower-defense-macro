@@ -15,5 +15,5 @@
     {"type": "key", "press": "up", "key": "shift"},
     {"type": "wait", "duration": 500},
 
-    {"type": "click", "x": 1440, "y": 900, "comment": "click the middle of a 2880x1800 screen"}
+    {"type": "click", "x": 1440, "y": 900, "comment": "click the middle of a 2880x1800 Roblox window"}
 ]

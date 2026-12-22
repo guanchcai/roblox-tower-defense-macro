@@ -404,13 +404,13 @@ async function showPosition(block) {
 async function showPoint(entries, move) {
   const NS = "http://www.w3.org/2000/svg";
   const image = $("whereImage"), marks = $("whereMarks");
-  let shot, corner, base, target;  // base: where a is, for "a + b"
+  let shot, base, target;  // base: where a is, for "a + b"
 
   async function look() {
     show("Looking for it on Roblox...");
     let found;
-    [shot, {window: corner, found}] = await Promise.all([api("/api/capture", {}),
-                                                 api("/api/where", {game: open.game}, entries())]);
+    [shot, found] = await Promise.all([api("/api/capture", {}),
+                                       api("/api/where", {game: open.game}, entries())]);
     [target, base] = [...found].reverse();
     $("where").hidden = false;
     await new Promise((resolve, reject) => {  // drawn once it's shown, to know its size
@@ -450,7 +450,7 @@ async function showPoint(entries, move) {
       add(marks, "circle", {cx: x(target), cy: y(target), r: 9, fill: "none", stroke: "#ff3b30", "stroke-width": 3});
       add(marks, "circle", {cx: x(target), cy: y(target), r: 2, fill: "#ff3b30"});
       add(marks, "text", {x: x(target) + 12, y: y(target) + 18, fill: "#ff3b30"},
-          `clicks here (${round(target.x)}, ${round(target.y)} in the window)`);
+          `clicks here (${round(target.x)}, ${round(target.y)} from the top left)`);
     }
     const notes = [];
     if (base && base.error) notes.push(`Couldn't work out where it starts: ${base.error}.`);
@@ -465,9 +465,7 @@ async function showPoint(entries, move) {
     const rect = image.getBoundingClientRect();
     const scale = shot.width / rect.width;
     target = {x: round((event.clientX - rect.left) * scale), y: round((event.clientY - rect.top) * scale)};
-    // an offset is from a; a fixed position is on the screen, not in the window
-    const [dx, dy] = base ? [base.x, base.y] : [-corner.x, -corner.y];
-    move(target.x - round(dx), target.y - round(dy));
+    move(target.x - (base ? round(base.x) : 0), target.y - (base ? round(base.y) : 0));  // an offset is from a
     draw();
   };
   $("whereAgain").onclick = run(look);

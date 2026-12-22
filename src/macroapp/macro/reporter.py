@@ -12,6 +12,8 @@ In a macro file a reporter is a plain value or an object naming one:
     {"reporter": "add", "of": [R, R]}                     number + number, position + position
     {"reporter": "var", "name": N}                        what "set" last stored in N
 
+Positions are pixels from the top left of the inside of the Roblox window.
+
 Each slot says which types it takes, and a reporter of the wrong type is an
 error when the macro loads. A variable's type isn't known until it's set, so
 it fits any slot; a wrong one stops the macro when it plays instead.
@@ -173,12 +175,12 @@ class PositionOf(Reporter):
         if self.button is not None:
             if not self.button.is_met():
                 raise NotFound(f"couldn't see {self.button}")
-            return self.button.found.center
+            return self.button.position
         text = str(self.text.report(variables))
         found = find_anywhere(text)
         if found is None:
             raise NotFound(f"couldn't see {text!r} on screen")
-        return found.center
+        return found
 
 
 # Register new Reporter classes here; each builds itself with from_entry.

@@ -29,8 +29,7 @@ and to change what the game's memory (data/memory/<game>.json) knows:
     POST /api/resize                   body: {"width", "height"}: resizes Roblox's inside to
                                        that, and answers the size it ended up
     POST /api/where?game=G             body: a list of position values, like "at" in a
-                                       macro file. Answers {"window": {"x", "y"}, "found":
-                                       [{"x", "y"} in the window, or {"error"}]}
+                                       macro file. Answers [{"x", "y"} or {"error"}]
 
 and the settings of macros (see macro/settings.py):
 
@@ -255,26 +254,22 @@ def capture():
 
 
 def where(game, entries):
-    """Where position values (as a macro file has them) are on Roblox now,
-    relative to its window, worked out as the macro does when it plays: a
-    button or text is looked for on screen. Each is {"x", "y"}, or {"error"}
-    if it can't be worked out (not on screen, a variable, a mistake)."""
+    """Where position values (as a macro file has them) are in Roblox now,
+    worked out as the macro does when it plays: a button or text is looked for
+    on screen. Each is {"x", "y"}, or {"error"} if it can't be worked out (not
+    on screen, a variable, a mistake)."""
     from macroapp.macro.reporter import MTypes, reporter_from_entry
-    from macroapp.vision.roblox_window import get_roblox_area  # Windows only
     _game_folder(game)
     if not isinstance(entries, list):
         raise ValueError("send a list of positions")
-    window = get_roblox_area()
-    if window is None:
-        raise LookupError("couldn't see Roblox: is it open and not minimised?")
     found = []
     for entry in entries:
         try:
             x, y = reporter_from_entry(entry, game, (MTypes.POSITION,)).report({})
-            found.append({"x": x - window.x, "y": y - window.y})
+            found.append({"x": x, "y": y})
         except ValueError as error:  # NotFound is one too
             found.append({"error": str(error)})
-    return {"window": {"x": window.x, "y": window.y}, "found": found}
+    return found
 
 
 def format_json(value, indent=0, expand=False):

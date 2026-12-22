@@ -97,5 +97,13 @@ class TestMoveMouse(unittest.TestCase):
         windll.user32.mouse_event.assert_not_called()
 
 
+class TestToScreen(unittest.TestCase):
+    def test_adds_the_windows_corner(self):
+        window = mock.Mock(x=100, y=40)
+        with mock.patch("macroapp.vision.roblox_window.get_roblox_area", side_effect=[window, None]):
+            self.assertEqual(Controller().to_screen(5, 6), (105, 46))
+            self.assertIsNone(Controller().to_screen(5, 6))
+
+
 if __name__ == "__main__":
     unittest.main()

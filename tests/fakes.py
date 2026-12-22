@@ -11,6 +11,7 @@ class MockController:
         self.start = time.monotonic()
         self.events = []  # (seconds since start, method name, args)
         self.pos = (0, 0)
+        self.corner = (0, 0)  # where the Roblox window is; None if it isn't open
 
     def _record(self, name, *args):
         self.events.append((time.monotonic() - self.start, name, args))
@@ -26,6 +27,9 @@ class MockController:
 
     def hold_key(self, key, duration):
         self._record("hold_key", key, duration)
+
+    def to_screen(self, x, y):
+        return None if self.corner is None else (self.corner[0] + x, self.corner[1] + y)
 
     def move_mouse(self, x, y):
         self.pos = (x, y)

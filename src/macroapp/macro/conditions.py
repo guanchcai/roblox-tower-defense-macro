@@ -57,10 +57,16 @@ def _padded(area, window):
     return Area(area.label, left, top, right - left, bottom - top, AreaType.READABLE)
 
 
+def _position(area, window):
+    """The middle of `area`, from the window's top left, as macros have positions."""
+    x, y = area.center
+    return x - window.x, y - window.y
+
+
 class FindText(Condition):
     """Met once a button from data/memory/<game>.json is on screen. `found` is then
     the Area its text was read in, for the click that follows (see click_text
-    in command.commands_from_dict).
+    in command.commands_from_dict), and `position` its middle in the window.
 
     Each check takes a new screenshot (the last click may have changed the
     screen) and looks in one place:
@@ -79,6 +85,7 @@ class FindText(Condition):
         self.screen = screen
         self.button = button
         self.found = None
+        self.position = None
         # How it went, to see what saving positions saves (the test UI shows these)
         self.reads = 0               # screen reads so far
         self.searched = None         # "saved spot" or "whole window", in the last check
@@ -138,6 +145,7 @@ class FindText(Condition):
             profile.update_button(self.screen, self.button, found, window)
             profile.save()
         self.found = found
+        self.position = _position(found, window)
         self.seconds_to_find = time.monotonic() - self._first_check
         self._first_check = None  # so playing it again times from scratch
         return True
@@ -184,7 +192,8 @@ class FindText(Condition):
 
 
 def find_anywhere(text):
-    """Where the Roblox window shows `text` (see text_match.find_phrase), or None.
+    """The position of `text` in the Roblox window (see text_match.find_phrase):
+    its middle, from the window's top left. None if it isn't there.
 
     Reads the whole window, biggest text first, and stops at the first match,
     like FindText's first search. Nothing is saved: the text can be anything,
@@ -192,15 +201,19 @@ def find_anywhere(text):
     """
     from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
     window = get_roblox_area()
-    if window is None:
-        return None
+    found = None if window is None else _find_in(window, text)
+    return None if found is None else _position(found, window)
+
+
+def _find_in(region, text, loose=False):
+    """The Area `region` reads `text` in, or None. Stops reading at the first match."""
     boxes = []
     with _read_lock:
-        reading = shared_reader().read_biggest_first(window.x, window.y, window.w, window.h)
+        reading = shared_reader().read_biggest_first(region.x, region.y, region.w, region.h)
         try:
             for box in reading:
                 boxes.append(box)
-                matches = find_phrase(boxes, text)
+                matches = find_phrase(boxes, text, loose=loose)
                 if matches:
                     return matches[0]
         finally:

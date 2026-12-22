@@ -73,7 +73,9 @@ class RecorderTest(unittest.TestCase):
             self.fake_mss = FakeMSS()
             return self.fake_mss
 
+        self.corner = (0, 0)  # where the Roblox window is
         patches = [
+            mock.patch.object(recorder_module, "window_corner", lambda: self.corner),
             mock.patch.object(recorder_module.mouse, "Listener", FakeListener),
             mock.patch.object(recorder_module.keyboard, "Listener", FakeListener),
             mock.patch.object(recorder_module.mss, "MSS", make_mss),
@@ -260,6 +262,21 @@ class TestMouse(RecorderTest):
     def test_release_without_press_ignored(self):
         self.start()
         self.up(200, 100)  # was held before recording started
+        self.assertEqual(self.events(), [])
+
+    def test_positions_are_from_the_windows_corner(self):
+        self.corner = (150, 40)
+        self.start()
+        self.down(200, 100)
+        self.corner = (250, 140)  # dragged along by its title bar
+        self.up(300, 200)
+        self.assertEqual(self.events(), [("mouse", "down", (50, 60)), ("mouse", "up", (150, 160))])
+
+    def test_click_ignored_while_roblox_isnt_open(self):
+        self.corner = None
+        self.start()
+        self.down(200, 100)
+        self.up(200, 100)
         self.assertEqual(self.events(), [])
 
     def test_click_outside_area_ignored(self):
@@ -667,7 +684,8 @@ class TestTrimmed(RecorderTest):
 class TestRealScreen(unittest.TestCase):
     def test_grabs_real_screen(self):
         with mock.patch.object(recorder_module.mouse, "Listener", FakeListener), \
-             mock.patch.object(recorder_module.keyboard, "Listener", FakeListener):
+             mock.patch.object(recorder_module.keyboard, "Listener", FakeListener), \
+             mock.patch.object(recorder_module, "window_corner", lambda: (0, 0)):
             rec = Recorder(Area("corner", 0, 0, 200, 100, AreaType.BUTTON), text_based=True)
             rec.start()
             rec._record_mouse_input(50, 50, Button.left, True)

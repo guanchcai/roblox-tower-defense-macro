@@ -88,7 +88,8 @@ class Controller:
 
     Keys use pyautogui's names: single characters ("e", "1") or names such as
     "shift", "space", "enter", "esc", "f1" (full list: pyautogui.KEYBOARD_KEYS).
-    Coordinates are screen pixels, the same as in ScreenReader screenshots.
+    Coordinates are screen pixels, the same as in ScreenReader screenshots;
+    to_screen gives them for a position in the Roblox window, as macros have.
     """
 
     def press_key(self, key):
@@ -121,6 +122,14 @@ class Controller:
         self.key_down(key)
         time.sleep(duration / 1000)
         self.key_up(key)
+
+    def to_screen(self, x, y):
+        """Where (x, y) from the top left of the inside of the Roblox window is
+        on the screen now. None if Roblox isn't open or is minimised."""
+        # Windows only, and sets DPI awareness when imported: only import it here
+        from macroapp.vision.roblox_window import get_roblox_area
+        window = get_roblox_area()
+        return None if window is None else (window.x + x, window.y + y)
 
     def move_mouse(self, x, y):
         pyautogui.moveTo(x, y)

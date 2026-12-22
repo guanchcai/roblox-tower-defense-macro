@@ -39,6 +39,9 @@ KEYS = {name: letter(name) for name in "abeqw"} | {"shift": Key.shift, "f8": Key
 
 class TestPipeline(unittest.TestCase):
     def setUp(self):
+        p = mock.patch.object(recorder_module, "window_corner", lambda: (0, 0))
+        p.start()
+        self.addCleanup(p.stop)
         for module in (recorder_module.mouse, recorder_module.keyboard):
             p = mock.patch.object(module, "Listener", FakeListener)
             p.start()

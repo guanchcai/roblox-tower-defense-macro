@@ -54,12 +54,12 @@ class TestValues(ReporterTest):
     def test_position_of_text_plus_offset(self):
         self.reader.screen = [text_box("Captcha", 1500, 400, 100, 40)]
         entry = {"reporter": "add", "of": [{"reporter": "position_of", "text": "captcha"}, [0, 170]]}
-        self.assertEqual(self.report(entry), (1550, 590))
+        self.assertEqual(self.report(entry), (550, 490))  # from the window's corner, (1000, 100)
 
     def test_position_of_what_was_read(self):
         self.reader.screen = [text_box("Gold", 2610, 145), text_box("Silver", 1500, 400)]
         entry = {"reporter": "position_of", "text": {"reporter": "read_text", **READ_COINS}}
-        self.assertEqual(self.report(entry), (2640, 160))
+        self.assertEqual(self.report(entry), (1640, 60))
 
     def test_text_not_on_screen_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "couldn't see 'Captcha'"):

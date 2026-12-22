@@ -55,9 +55,22 @@ def _char_key_name(key):
         return key.char.lower()
     return None
 
+def window_corner():
+    """The top left of the inside of the Roblox window on the screen, or None
+    if it isn't open or is minimised."""
+    from macroapp.vision.roblox_window import get_roblox_area  # Windows only
+    window = get_roblox_area()
+    return None if window is None else (window.x, window.y)
+
+
 class Recorder:
+    """Records the mouse and keyboard. Clicks are stored from the top left of
+    the Roblox window, as macros have them, so clicks made while it isn't open
+    are ignored."""
+
     def __init__(self, area=None, text_based=False):
-        """area: only record clicks inside this Area; None records the whole screen."""
+        """area: only record clicks inside this Area (on the screen); None records
+        the whole screen."""
         self.recording_area = area
         self._is_recording = False
         self._recording = Recording(text_based, area)
@@ -65,7 +78,8 @@ class Recorder:
         self._lock = threading.Lock()  # the mouse and keyboard listeners are two threads
         self._held_keys = set()
         self._mouse_held = False
-        self._mouse_down_at = (0, 0)
+        self._mouse_down_at = (0, 0)  # in the window
+        self._corner = (0, 0)         # where the window was at the last mouse down
         self._mouse_listener = None
         self._keyboard_listener = None
         self._text_based = text_based
@@ -119,10 +133,12 @@ class Recorder:
         self._recording.add(TimeStamp(ms, cmd, screenshot))
 
     def _capture(self, x, y):
-        """Screenshot of the recording area, or with no area, the monitor (x, y) is on."""
+        """Screenshot of the recording area, or with no area, the monitor (x, y)
+        (on the screen) is on."""
         region = self._capture_region(x, y)
         shot = self._sct.grab(region)
-        return Screenshot(region["left"], region["top"], np.array(shot)[:, :, :3])  # drop alpha
+        left, top = self._corner
+        return Screenshot(region["left"] - left, region["top"] - top, np.array(shot)[:, :, :3])  # drop alpha
 
     def _capture_region(self, x, y):
         area = self.recording_area
@@ -154,16 +170,23 @@ class Recorder:
                 if not self._in_area(x, y):
                     return
 
+                corner = window_corner()
+                if corner is None:
+                    return
+                self._corner = corner
+
                 screenshot = None
                 if self._text_based:
                     # Taken here, before returning, so the game hasn't reacted to the click
                     # yet. Costs ~30-50 ms of click delay for a game window or monitor.
                     screenshot = self._capture(x, y)
                 self._mouse_held = True
-                self._mouse_down_at = (x, y)
+                self._mouse_down_at = x, y = x - corner[0], y - corner[1]
                 self._add(ActionCommand(InputType.MOUSE, PressType.DOWN, x, y, ""), screenshot)
             elif self._mouse_held:  # record the release even if it's outside the area
                 self._mouse_held = False
+                # from where the window was at the press, so dragging the window is a drag
+                x, y = x - self._corner[0], y - self._corner[1]
                 self._add(ActionCommand(InputType.MOUSE, PressType.UP, x, y, ""))
 
     def _record_key_press(self, key, injected=False):

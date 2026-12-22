@@ -7,6 +7,8 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "repeat_until", "condition": C, "do": [...]}
     {"type": "screen",       "screen": "lobby", "do": [...]}
     {"type": "setting",      "kind": "number", "name": "money", "default": 500}   (see settings.py)
+    {"type": "event",        "condition": C, "do": [...]}      only at the top of a file
+    {"type": "stop"}
 
 C is a condition object, e.g. {"condition": "button_visible", "screen": "lobby",
 "button": "play"} (see condition_registry). repeat_until checks C before each
@@ -16,7 +18,12 @@ screen saves writing "screen" over and over: a button or readable inside its
 "do" with no "screen" of its own is on that screen. It only groups: its
 commands are compiled in its place.
 
-Blocks become jumps, which count from themselves, so a compiled block works
+event plays its "do" whenever C is met while its file is playing, interrupting
+what the file was doing, which then carries on. stop leaves the file it's in (in
+an event: the event's file), and what ran that file carries on. A file with
+either becomes one MACRO command; see player.py for how events are checked.
+
+Other blocks become jumps, which count from themselves, so a compiled block works
 wherever it ends up in the list:
 
     if C then [T] else [E]              repeat_until C do [B]
@@ -26,9 +33,10 @@ wherever it ends up in the list:
             E...
 """
 import json
+from dataclasses import replace
 
-from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Jump, JumpIfNot, SetVar,
-                                    commands_from_dict)
+from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Event, Jump, JumpIfNot,
+                                    MacroBody, SetVar, StopMacro, commands_from_dict)
 from macroapp.macro.condition_registry import condition_from_entry
 from macroapp.macro.logical_operations import ConditionNot
 from macroapp.macro.settings import load_picked, setting_from_entry
@@ -59,7 +67,12 @@ def compile_file(game_folder, name, chain=()):
     if not isinstance(entries, list):
         raise ValueError(f"{name} should be a list of commands")
 
-    return compile_block(entries, game_folder, name, [*chain, name])
+    compiled = compile_block(entries, game_folder, name, [*chain, name])
+    commands = [command for command in compiled if command.type != CommandType.EVENT]
+    events = [command.info for command in compiled if command.type == CommandType.EVENT]
+    if events or any(command.type == CommandType.STOP for command in commands):
+        return [Command(CommandType.MACRO, MacroBody(commands, events))]
+    return commands
 
 
 def compile_block(entries, game_folder, name, chain, path=""):
@@ -125,8 +138,18 @@ def _compile_entry(entry, game_folder, name, chain, where):
             return [_jump_if_not(len(do_commands) + 2, ConditionNot(condition)), *do_commands,
                     _jump(-(len(do_commands) + 1))]
 
+        case "event":
+            if "." in where:
+                raise ValueError('an "event" goes at the top of a file, not inside another block')
+            return [Command(CommandType.EVENT, Event(
+                _condition(entry, game), _block(entry, "do", game_folder, name, chain, where)))]
+
+        case "stop":
+            return [Command(CommandType.STOP, StopMacro())]
+
         case _:
-            return commands_from_dict(entry, game)
+            first, *rest = commands_from_dict(entry, game)
+            return [first, *(replace(command, joined=True) for command in rest)]
 
 
 def _condition(entry, game):

@@ -13,6 +13,10 @@
 //   conds   block input -> entry key holding a condition
 //   stmts   block input -> entry key holding a list of entries
 //   flat    the input whose condition's keys sit in the entry itself (wait_until)
+//   under   entry key holding the list of entries stacked under the block (event)
+//
+// Events are stacks of their own, next to the "when macro plays" one, and are
+// saved after its entries.
 //
 // Inside an "on screen" block (a {"type": "screen"} entry), a button or
 // readable on that screen leaves out its "screen", as the compiler fills it in.
@@ -35,6 +39,7 @@
     {block: "m_setting_bool", fixed: {type: "setting", kind: "bool"}, fields: {VAR: "name", VALUE: "default"}},
     {block: "m_setting_position", fixed: {type: "setting", kind: "position"},
      fields: {VAR: "name", X: "default.0", Y: "default.1"}},
+    {block: "m_stop", fixed: {type: "stop"}},
     {block: "m_run", fixed: {type: "run"}, fields: {MACRO: "macro"}},
     {block: "m_if", fixed: {type: "if"}, when: e => !e.else || !e.else.length,
      conds: {COND: "condition"}, stmts: {THEN: "then"}},
@@ -44,8 +49,11 @@
     {block: "m_screen", fixed: {type: "screen"}, fields: {SCREEN: "screen"}, stmts: {DO: "do"}},
   ];
 
+  const EVENT = {block: "m_event", fixed: {type: "event"}, conds: {COND: "condition"}, under: "do"};
+
   const CONDITIONS = [
     {block: "m_always", fixed: {condition: "always"}},
+    {block: "m_text_visible", fixed: {condition: "text_visible"}, values: {TEXT: ["text", "m_textval"]}},
     {block: "m_button_visible", fixed: {condition: "button_visible"}, fields: {BUTTON: ["screen", "button"]}},
     {block: "m_number", fixed: {condition: "number"}, fields: {AREA: ["screen", "area"], OP: "op", VALUE: "value"}},
     {block: "m_text", fixed: {condition: "text"}, fields: {AREA: ["screen", "area"], OP: "op", VALUE: "value"}},
@@ -80,7 +88,7 @@
   }
 
   const BY_BLOCK = {};
-  for (const spec of [...STATEMENTS, ...CONDITIONS, ...REPORTERS]) BY_BLOCK[spec.block] = spec;
+  for (const spec of [EVENT, ...STATEMENTS, ...CONDITIONS, ...REPORTERS]) BY_BLOCK[spec.block] = spec;
 
   const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
   const isNumber = v => typeof v === "number";
@@ -113,10 +121,12 @@
     if (game) collect(entries, game, null);
     const ctx = {ids: new Map(), screen: null};
     const start = {type: "m_start", x: 40, y: 40, deletable: false};
-    const chain = chainOf(entries, ctx);
+    const isEvent = entry => Boolean(find([EVENT], entry));
+    const chain = chainOf(entries.filter(entry => !isEvent(entry)), ctx);
     if (chain) start.next = chain;
+    const events = entries.filter(isEvent).map(entry => toBlock(EVENT, entry, ctx));
     const variables = [...ctx.ids].map(([name, id]) => ({name, id}));
-    return {blocks: {languageVersion: 0, blocks: [start]}, variables};
+    return {blocks: {languageVersion: 0, blocks: [start, ...events]}, variables};
   }
 
   // Adds the screens, buttons, readables and macros a file names to `game`'s
@@ -232,6 +242,12 @@
       if (chain) inputs[name] = chain;
     }
 
+    if (spec.under) {
+      used.add(spec.under);
+      const chain = chainOf(Array.isArray(entry[spec.under]) ? entry[spec.under] : [], ctx);
+      if (chain) block.next = chain;
+    }
+
     const rest = Object.fromEntries(Object.entries(entry).filter(([key]) => !used.has(key)));
     if (spec.flat) {
       inputs[spec.flat] = {block: conditionBlock(rest, ctx)};
@@ -246,21 +262,26 @@
 
   // ------------------------------------------------------------ blocks -> file
 
-  // The entries under the "when macro plays" block, and how many stacks of
-  // blocks are lying around unattached (those aren't saved)
+  // The macro's entries, the id of the block each one is, and how many stacks
+  // of blocks are lying around under no "when" (those aren't saved)
   function stateToMacro(state) {
     const top = (state.blocks && state.blocks.blocks) || [];
     const start = top.find(block => block.type === "m_start");
     const ctx = {names: new Map((state.variables || []).map(v => [v.id, v.name])), screen: null};
-    return {entries: start ? unchain(start.next, ctx) : [], loose: top.length - (start ? 1 : 0)};
+    const events = top.filter(block => block.type === "m_event");
+    const blocks = [...stack(start && start.next), ...events];
+    return {entries: blocks.map(block => toEntry(block, ctx)), ids: blocks.map(block => block.id),
+            loose: top.length - events.length - (start ? 1 : 0)};
+  }
+
+  function stack(link) {
+    const blocks = [];
+    for (let block = link && link.block; block; block = block.next && block.next.block) blocks.push(block);
+    return blocks;
   }
 
   function unchain(link, ctx) {
-    const entries = [];
-    for (let block = link && link.block; block; block = block.next && block.next.block) {
-      entries.push(toEntry(block, ctx));
-    }
-    return entries;
+    return stack(link).map(block => toEntry(block, ctx));
   }
 
   function inputValue(input, ctx) {
@@ -315,6 +336,7 @@
     for (const [name, key] of Object.entries(spec.stmts || {})) {
       entry[key] = unchain(inputs[name], inner);
     }
+    if (spec.under) entry[spec.under] = unchain(block.next, ctx);
     if (spec.flat) Object.assign(entry, inputValue(inputs[spec.flat], ctx));
     if (block.data) Object.assign(entry, JSON.parse(block.data));
     return entry;

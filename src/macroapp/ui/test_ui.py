@@ -26,8 +26,8 @@ from macroapp.macro.loader import Macro
 from macroapp.paths import MACROS_DIR
 from macroapp.macro.player import TaskState
 from macroapp.record.recorder import Recorder
-from macroapp.macro.command import CommandType
-from macroapp.vision.roblox_window import focus_roblox
+from macroapp.macro.command import CommandType, every_command
+from macroapp.vision.roblox_window import focus_roblox, get_roblox_area
 from macroapp.macro.conditions import FindText
 
 COUNTDOWN = 3     # seconds before recording starts
@@ -94,6 +94,9 @@ class TestUI:
 
     def record(self):
         if self.mode != "idle" or self.is_playing():
+            return
+        if get_roblox_area() is None:  # clicks are recorded from its top left
+            self.set_info("Couldn't see Roblox: open it first, as clicks are recorded inside its window")
             return
         self.mode = "countdown"
         self.countdown_left = COUNTDOWN
@@ -176,7 +179,7 @@ class TestUI:
         else:
             self.run_times.append(seconds)
             lines.append(f"Run {len(self.run_times)} took {seconds:.1f} s")
-        for cmd in task.cmds:
+        for cmd in every_command(self.macro.commands):
             find = cmd.info.condition if cmd.type == CommandType.WAIT_UNTIL else None
             if not isinstance(find, FindText) or find.reads == 0:
                 continue

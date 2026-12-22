@@ -49,6 +49,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from macroapp.game_profile import GameProfile
+from macroapp.macro.command import every_command
 from macroapp.macro.compiler import compile_file
 from macroapp.macro.settings import load_picked, save_picked, setting_from_entry, setting_value
 from macroapp.paths import MACROS_DIR
@@ -111,7 +112,7 @@ def save_macro(game, name, entries):
         commands = compile_file(MACROS_DIR / game, name)
     except ValueError as error:
         return {"error": str(error), "commands": None}
-    return {"error": None, "commands": len(commands)}
+    return {"error": None, "commands": sum(1 for _ in every_command(commands))}
 
 
 def settings(game, name):

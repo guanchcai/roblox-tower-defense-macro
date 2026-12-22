@@ -33,6 +33,10 @@ class NotFound(ValueError):
     """What a reporter reads isn't on screen yet: the player tries again."""
 
 
+class NotSet(ValueError):
+    """A variable that has no value yet."""
+
+
 class MTypes(Enum):
     NUMBER = auto()
     TEXT = auto()
@@ -89,7 +93,7 @@ class Variable(Reporter):
 
     def report(self, variables):
         if self.name not in variables:
-            raise ValueError(f"variable {self.name!r} hasn't been set")
+            raise NotSet(f"variable {self.name!r} hasn't been set")
         return variables[self.name]
 
 

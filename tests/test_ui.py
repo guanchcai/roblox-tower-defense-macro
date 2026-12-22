@@ -35,6 +35,7 @@ def task(finds, error=None):
 
 
 def report(ui, t):
+    ui.macro = SimpleNamespace(commands=t.cmds)
     return TestUI._preset_report(ui, t).splitlines()
 
 

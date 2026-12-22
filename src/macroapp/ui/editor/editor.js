@@ -78,40 +78,62 @@ async function openMacro(gameName, name) {
   open = {game: gameName, name};
   changed = false;
   warned = null;
+  await layOutEvents();
   show(`Opened ${name}`);
+}
+
+// Puts the event stacks in a column to the right of the macro: files don't
+// keep where blocks are
+async function layOutEvents() {
+  await Blockly.renderManagement.finishQueuedRenders();  // sizes are known once drawn
+  const blocks = workspace.getTopBlocks();
+  const main = blocks.find(block => block.type === "m_start").getBoundingRectangle();
+  let y = main.top;
+  Blockly.Events.disable();  // not an edit
+  try {
+    for (const block of blocks.filter(b => b.type === "m_event")) {
+      const box = block.getBoundingRectangle();
+      block.moveBy(main.right + 60 - box.left, y - box.top);
+      y += box.getHeight() + 40;
+    }
+  } finally {
+    Blockly.Events.enable();
+  }
 }
 
 async function save() {
   if (!open) return;
-  const {entries, loose} = stateToMacro(Blockly.serialization.workspaces.save(workspace));
-  if (warned) warned.setWarningText(null);
+  const {entries, ids, loose} = stateToMacro(Blockly.serialization.workspaces.save(workspace));
+  if (warned && !warned.disposed) warned.setWarningText(null);  // it may have been deleted since
   warned = null;
   show("Saving and checking...");
   const result = await api("/api/macro", open, entries);
   changed = false;
-  const unattached = loose ? `\n${loose} stack(s) not under "when macro plays" weren't saved.` : "";
+  const unattached = loose ? `\n${loose} stack(s) not under a "when" block weren't saved.` : "";
   if (result.error) {
     show(`Saved, but it won't play: ${result.error}${unattached}`, true);
-    pointAt(result.error);
+    pointAt(result.error, ids);
   } else {
     show(`Saved ${open.name} (${result.commands} commands).${unattached}`);
   }
 }
 
 // Errors say where they are like "main, command 3.then[0]: ...": the
-// first entry of the "then" of the fourth one. Puts a warning on that block.
-function pointAt(error) {
+// first entry of the "then" of the fourth one, whose block is ids[3]. Puts a
+// warning on that block.
+function pointAt(error, ids) {
   const prefix = `${open.name}, command `;
   if (!error.startsWith(prefix)) return;
   const where = error.slice(prefix.length).split(/[\s:]/)[0];  // "3.then[0]"
-  const start = workspace.getTopBlocks().find(block => block.type === "m_start");
-  let block = start && start.getNextBlock();
-  for (const [, first, key, index] of where.matchAll(/^(\d+)|\.(\w+)\[(\d+)\]/g)) {
-    if (key) {
+  let block = workspace.getBlockById(ids[parseInt(where)]);
+  for (const [, key, index] of where.matchAll(/\.(\w+)\[(\d+)\]/g)) {
+    if (block && block.type === "m_event") {
+      block = block.getNextBlock();
+    } else {
       const input = block && statementInput(block.type, key);
       block = input && block.getInputTargetBlock(input);
     }
-    for (let i = Number(first ?? index); block && i > 0; i--) block = block.getNextBlock();
+    for (let i = Number(index); block && i > 0; i--) block = block.getNextBlock();
   }
   if (!block) return;
   block.setWarningText(error);

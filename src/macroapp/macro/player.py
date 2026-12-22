@@ -4,17 +4,21 @@ import queue
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from typing import Callable
 
 from macroapp.input.controller import Controller
-from macroapp.macro.command import (ActionCommand, Command, CommandType, InputType, JumpIfNot,
-                                    PressType, SetVar, TypeVar, WaitCommand, WaitUntil,
-                                    type_commands)
-from macroapp.macro.reporter import NotFound
+from macroapp.macro.command import (ActionCommand, Command, CommandType, Event, InputType,
+                                    JumpIfNot, MacroBody, PressType, SetVar, TypeVar, WaitCommand,
+                                    WaitUntil, type_commands)
+from macroapp.macro.reporter import NotFound, NotSet
 
-POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition
+POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition, and of events
+
+# After an event has played, no event is checked for this long: what it clicked
+# away may still be fading out, and would set it off again
+EVENT_REST = 1.0  # seconds
 
 # Waits count from where the macro should be (Task.clock), so the few ms each
 # wake-up is late don't add up. But if the macro falls further behind than this
@@ -34,6 +38,23 @@ class TaskState(Enum):
     DONE = auto()
 
 @dataclass(eq=False)
+class Frame:
+    """Where to carry on once the commands being played end."""
+    cmds: list
+    pc: int
+    # Playing a macro file (a MACRO command): its events
+    events: list | None = None
+    # Playing an event: the frame of the file it belongs to, and what it interrupted
+    scope: "Frame | None" = None
+    state: "TaskState | None" = None        # SLEEPING or BLOCKED; None if it was between commands
+    remaining: float | None = None          # seconds left on that wait
+    saved: dict = field(default_factory=dict)  # the task's INTERRUPTED fields
+
+# The Task fields an event starts without, and gives back when it ends
+INTERRUPTED = {"current": None, "wait": None, "jump": None, "jump_at": 0, "setting": None,
+               "held_keys": {}, "mouse_down_at": None}
+
+@dataclass(eq=False)
 class Task:
     cmds: list
     pc: int = 0
@@ -44,9 +65,14 @@ class Task:
     setting: SetVar | None = None           # the set whose value is being worked out, if any
     not_found: str | None = None            # ...and what its last try couldn't find
     variables: dict = field(default_factory=dict)  # what "set" stored, by name
-    # (cmds, pc) to go back to when the current list ends: "type" with a
-    # reporter types its text as a list of key presses run in between
+    current: Command | None = None          # the command being played, or waited on
+    # Frames to go back to when the current list ends. Besides macro files and
+    # events, "type" with a reporter types its text as a list of key presses
     stack: list = field(default_factory=list)
+    watching: bool = False                  # an event is being checked, or will be soon
+    pending: tuple | None = None            # (its file's frame, event) that's met but hasn't started
+    event_turn: int = 0                     # events are checked in turn, one at a time
+    event_rest: float = 0.0                 # no event is checked before this
     deadline: float | None = None
     clock: float = 0.0                      # when the macro should be now; waits count from here
     result: bool | None = None
@@ -58,7 +84,7 @@ class Task:
     error: str | None = None                # why the macro stopped early, if it did
     # What the macro is holding down, so pause / stop can let go of it
     held_keys: dict = field(default_factory=dict)   # keys down, in order (a dict as an ordered set)
-    mouse_down_at: tuple | None = None              # where the mouse button went down, if it's down
+    mouse_down_at: tuple | None = None              # where on the screen the mouse button went down, if it's down
 
 
 @dataclass(order=True)
@@ -83,6 +109,14 @@ class CheckDone:
     error: BaseException | None = None
 
 @dataclass
+class EventChecked:
+    task: Task
+    scope: Frame
+    event: Event
+    result: bool | None
+    error: BaseException | None = None
+
+@dataclass
 class Pause:
     pass
 
@@ -103,8 +137,9 @@ class MacroPlayer():
         self.ct = Controller()        # user input simulator
         self.inbox = queue.Queue()
         self.task: Task | None = None # current macro
-        self.timers = []              # heap of Timer; with one macro it holds at most two live
-                                      # timers: a wait-until's timeout and its next re-check
+        self.timers = []              # heap of Timer; with one macro it holds at most three live
+                                      # timers: a wait-until's timeout, its next re-check and
+                                      # the next check of an event
         self._seq = itertools.count()
         self.pool = ThreadPoolExecutor(max_workers=check_workers, thread_name_prefix="check")
         self._running = False
@@ -171,6 +206,8 @@ class MacroPlayer():
             case CheckDone(task, check_id, result, error):
                 if check_id == task.check_id:  # else it's from a wait that already ended
                     self._on_check_done(task, result, error)
+            case EventChecked(task, scope, event, result, error):
+                self._on_event_checked(task, scope, event, result, error)
             case Pause():
                 self._pause()
             case Resume():
@@ -182,10 +219,15 @@ class MacroPlayer():
                 self._running = False
 
     def _add_timer(self, task, when, action):
-        """Adds a timer to the timer list"""
+        """Adds a timer to the timer list, for what the macro is waiting on"""
+        timer = self._push_timer(task, when, action)
+        task.timers.append(timer)
+        return timer
+
+    def _push_timer(self, task, when, action):
+        """Adds a timer that _cancel_timers leaves alone"""
         timer = Timer(when, next(self._seq), task, action)
         heapq.heappush(self.timers, timer)
-        task.timers.append(timer)
         return timer
 
     def _cancel_timers(self, task):
@@ -216,16 +258,21 @@ class MacroPlayer():
         while task.state == TaskState.RUNNING:
             if task.pc == len(task.cmds):
                 if task.stack:  # the end of a sub-list: back to where it was made
-                    task.cmds, task.pc = task.stack.pop()
+                    self._end_frame(task)
                     continue
                 self._release_held(task)  # a macro that ends holding a key down: let go
                 task.state = TaskState.DONE
                 break
 
+            if task.pending is not None and not task.cmds[task.pc].joined:
+                self._start_event(task)
+                continue
+
             here = task.pc
+            task.current = task.cmds[here]
             # Set straight away, even if the command just put the task to sleep:
             # it wakes up at task.pc, so a wait that didn't move it on would run again
-            task.pc = self._play_command(task, task.cmds[here])
+            task.pc = self._play_command(task, task.current)
 
             if task.pc <= here and task.state == TaskState.RUNNING:
                 self._yield(task)  # went back: a loop
@@ -260,6 +307,10 @@ class MacroPlayer():
                 self._set_check(task, cmd.info)
             case CommandType.TYPE:
                 return self._type_variable(task, cmd.info)
+            case CommandType.MACRO:
+                return self._start_macro(task, cmd.info)
+            case CommandType.STOP:
+                return self._leave_macro(task)
             case other:
                 self._fail(task, f"command {task.pc}: can't play a {other} command")
         return task.pc + 1
@@ -385,9 +436,138 @@ class MacroPlayer():
         except ValueError as error:  # a character with no key
             self._fail(task, f"couldn't type {info.name!r}: {error}")
             return task.pc + 1
-        task.stack.append((task.cmds, task.pc + 1))
-        task.cmds = cmds
+        task.stack.append(Frame(task.cmds, task.pc + 1))
+        task.cmds = [replace(cmd, joined=True) for cmd in cmds]  # events wait for it all to be typed
         return 0
+
+    # ------------------------------------------------ macro files and events
+    #
+    # While a macro file plays, its events are checked in turn on the workers.
+    # When one is met, the macro is interrupted like a pause: held keys are let
+    # go, its wait stops counting, and the event's commands play as a sub-list.
+    # Then the macro carries on from where it was, and the event can happen again.
+
+    def _start_macro(self, task: Task, info: MacroBody) -> int:
+        task.stack.append(Frame(task.cmds, task.pc + 1, events=info.events))
+        task.cmds = info.commands
+        self._watch_events(task)
+        return 0
+
+    def _leave_macro(self, task: Task) -> int:
+        """Plays "stop": drops everything back to the macro file it's in (the
+        event's file, in an event). Returns where what ran that file carries on."""
+        scope = None
+        while task.stack:
+            frame = task.stack.pop()
+            if scope is None and frame.scope is not None:
+                scope = frame.scope
+                task.event_rest = now() + EVENT_REST
+            elif frame is scope or (scope is None and frame.events is not None):
+                task.cmds = frame.cmds
+                return frame.pc
+        return len(task.cmds)
+
+    def _scopes(self, task: Task) -> list:
+        """The frames of the macro files whose events can happen now, outermost
+        first. In an event that's the files around its own and those it runs
+        itself: not its own, nor what it interrupted."""
+        scopes, skip_to = [], None
+        for frame in reversed(task.stack):
+            if skip_to is not None:
+                if frame is skip_to:
+                    skip_to = None
+            elif frame.scope is not None:
+                skip_to = frame.scope
+            elif frame.events is not None:
+                scopes.append(frame)
+        return scopes[::-1]
+
+    def _watch_events(self, task: Task):
+        """Checks the next event, if there are any and none is on its way already."""
+        if task.watching or task.pending is not None or task.state in (TaskState.DONE, TaskState.PAUSED):
+            return
+        events = [(scope, event) for scope in self._scopes(task) for event in scope.events]
+        if not events:
+            return
+        if task.event_rest > now():
+            self._watch_events_at(task, task.event_rest)
+            return
+
+        scope, event = events[task.event_turn % len(events)]
+        task.event_turn += 1
+        variables = dict(task.variables)
+
+        def report(future):  # runs on the worker thread
+            if future.cancelled():
+                return
+            error = future.exception()
+            self.inbox.put(EventChecked(task, scope, event, None if error else future.result(), error))
+
+        task.watching = True
+        self.pool.submit(lambda: event.condition.is_met(variables)).add_done_callback(report)
+
+    def _watch_events_at(self, task: Task, when):
+        def watch():
+            task.watching = False
+            self._watch_events(task)
+
+        task.watching = True
+        self._push_timer(task, when, watch)
+
+    def _on_event_checked(self, task, scope, event, result, error):
+        task.watching = False
+        if task.state in (TaskState.DONE, TaskState.PAUSED):
+            return  # resuming checks again
+        # a variable with no value yet just means not met: the macro may be about to set it
+        if error is not None and not isinstance(error, NotSet) and scope in self._scopes(task):
+            self._fail(task, f"couldn't check for the event {event.condition}: {error!r}")
+        elif result:
+            task.pending = (scope, event)
+            if not task.current.joined:  # else _run_task starts it once the press is over
+                self._start_event(task)
+        else:
+            self._watch_events_at(task, now() + POLL_INTERVAL)
+
+    def _start_event(self, task: Task):
+        """Interrupts the macro to play the pending event."""
+        (scope, event), task.pending = task.pending, None
+        if scope not in self._scopes(task):  # its macro ended in the meantime
+            self._watch_events(task)
+            return
+
+        waiting = task.state in (TaskState.SLEEPING, TaskState.BLOCKED)
+        self._cancel_timers(task)
+        self._release_held(task, forget=False)
+        task.stack.append(Frame(task.cmds, task.pc, scope=scope,
+                                state=task.state if waiting else None, remaining=self._time_left(task),
+                                saved={name: getattr(task, name) for name in INTERRUPTED}))
+        for name, value in INTERRUPTED.items():
+            setattr(task, name, dict(value) if isinstance(value, dict) else value)
+        task.check_id += 1  # the answer to a check it interrupted is ignored
+        task.checking = False
+        task.cmds, task.pc = event.commands, 0
+        task.clock = now()
+        self._watch_events(task)  # those of the macros around this one
+        if waiting:
+            self._make_ready(task)
+
+    def _end_frame(self, task: Task):
+        """The current list ended: goes back to what it was played from."""
+        frame = task.stack.pop()
+        task.cmds, task.pc = frame.cmds, frame.pc
+        if frame.scope is None:
+            return
+        # an event ended: carry on with what it interrupted
+        self._release_held(task)
+        for name, value in frame.saved.items():
+            setattr(task, name, value)
+        self._press_held(task)
+        task.event_rest = now() + EVENT_REST
+        if frame.state is None:
+            task.clock = now()
+        else:
+            self._carry_on_waiting(task, frame.state, frame.remaining)
+        self._watch_events(task)
 
     def _check(self, task: Task):
         """What the worker runs: a set's reporter, or a condition's is_met."""
@@ -493,8 +673,7 @@ class MacroPlayer():
         if task is None or task.state not in (TaskState.SLEEPING, TaskState.BLOCKED):
             return
 
-        # a jump_if_not's check has no deadline: it has nothing to save
-        task.remaining = None if task.deadline is None else max(task.deadline - now(), 0)
+        task.remaining = self._time_left(task)
         self._cancel_timers(task)  # so the wait can't end while paused
         task.paused_from = task.state
         task.state = TaskState.PAUSED
@@ -508,6 +687,16 @@ class MacroPlayer():
             return
 
         self._press_held(task)
+        self._carry_on_waiting(task, task.paused_from, task.remaining)
+        self._watch_events(task)
+
+    @staticmethod
+    def _time_left(task):
+        """Seconds left on its wait. None for a jump_if_not's check, which has no deadline."""
+        return None if task.deadline is None else max(task.deadline - now(), 0)
+
+    def _carry_on_waiting(self, task, state, remaining):
+        """Goes back to a wait that was paused or interrupted with `remaining` seconds left."""
         if task.jump is not None:
             # Its answer, if it came while paused, was dropped (the screen may
             # have changed since): wait for the running check, or check again
@@ -516,8 +705,8 @@ class MacroPlayer():
                 self._start_check(task)
             return
 
-        task.deadline = now() + task.remaining
-        if task.paused_from == TaskState.SLEEPING:
+        task.deadline = now() + remaining
+        if state == TaskState.SLEEPING:
             task.clock = task.deadline  # the pause shifted the whole macro later
             task.state = TaskState.SLEEPING
             self._add_timer(task, task.deadline, lambda: self._make_ready(task))

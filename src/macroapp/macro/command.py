@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from macroapp.input.controller import is_valid_key
 from macroapp.macro.condition_registry import condition_from_entry
@@ -22,6 +22,9 @@ class CommandType(Enum):
     JUMP_IF_NOT = 5
     SET = 6
     TYPE = 7
+    MACRO = 8
+    STOP = 9
+    EVENT = 10
 
 class CommandInfo:
     pass
@@ -79,9 +82,31 @@ class TypeVar(CommandInfo):
     gap: int
 
 @dataclass(frozen=True)
+class Event(CommandInfo):
+    """What an "event" block does: whenever `condition` is met while its macro
+    plays, the macro is interrupted to play `commands`. The compiler moves it
+    into its file's MacroBody, so the player never gets one as a command."""
+    condition: Condition
+    commands: list
+
+@dataclass(frozen=True)
+class MacroBody(CommandInfo):
+    """A macro file played as one command, for its events and "stop" to belong
+    to. Files with neither are compiled in place instead."""
+    commands: list
+    events: list
+
+@dataclass(frozen=True)
+class StopMacro(CommandInfo):
+    """Leaves the macro file it's in: what ran that file carries on."""
+
+@dataclass(frozen=True)
 class Command:
     type: CommandType
     info: CommandInfo
+    # Part of the same press as the command before it (a tap's wait and release):
+    # an event waits for these to finish, so it can't cut a click in half
+    joined: bool = field(default=False, compare=False)
 
     @classmethod
     def from_dict(cls, entry, game=None):
@@ -100,6 +125,9 @@ class Command:
         The conditions are listed in condition_registry.CONDITIONS. Some need `game`
         (button_visible looks its button up in data/memory/<game>.json).
         R is a reporter (see reporter.py): a value, or a block that works one out.
+
+        Positions, here and everywhere in a macro, are pixels from the top left of
+        the inside of the Roblox window, so they work wherever the window is.
 
         "run" plays another macro file (path relative to the game's folder) in
         its place. It's expanded by Macro.load_commands when the file loads, so
@@ -147,6 +175,16 @@ class Command:
             raise ValueError(f"missing {missing}") from None
         except TypeError as error:  # e.g. a number is null
             raise ValueError(str(error)) from None
+
+
+def every_command(commands):
+    """`commands` and those inside them: macro files played as one command, and events."""
+    for command in commands:
+        yield command
+        if command.type == CommandType.MACRO:
+            yield from every_command(command.info.commands)
+            for event in command.info.events:
+                yield from every_command(event.commands)
 
 
 DEFAULT_HOLD_MS = 50  # long enough for a game that checks input once per frame

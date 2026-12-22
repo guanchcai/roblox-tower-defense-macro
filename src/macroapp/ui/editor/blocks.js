@@ -18,7 +18,7 @@
   const HEXAGON = 1, ROUND = 2, SQUARE = 3;  // Blockly's zelos output shapes
   // Scratch's colours: motion, sensing, control, operators, looks, variables
   const ACTION = "#4C97FF", WAIT = "#5CB1D6", CONTROL = "#FFAB19", CONDITION = "#59C059",
-        VALUE = "#9966FF", VARIABLE = "#FF8C1A", SCREEN = "#7A8691", RAW = "#888888";
+        VALUE = "#9966FF", VARIABLE = "#FF8C1A", EVENT = "#FFBF00", SCREEN = "#7A8691", RAW = "#888888";
 
   // The screen of the nearest "on screen" block around `block`, or null.
   // A block stacked after a screen block isn't in it: getSurroundParent skips those
@@ -143,6 +143,10 @@
     Blockly.common.defineBlocksWithJsonArray([
       {type: "m_start", message0: "when macro plays", nextStatement: null, style: "start_blocks",
        tooltip: "The macro: everything stacked under this is saved"},
+      {type: "m_event", message0: "when %1", args0: [slot("COND", "Boolean")], nextStatement: null,
+       style: "start_blocks", inputsInline: true,
+       tooltip: "Whenever this is true while the macro plays, the macro is interrupted to run what's under " +
+                "this, then carries on. It runs again for as long as it's true"},
 
       statement("m_tap", ACTION, "tap key %1", [text("KEY", "e")]),
       statement("m_key", ACTION, "%1 key %2", [press("hold down", "let go of"), text("KEY", "w")]),
@@ -163,6 +167,8 @@
       statement("m_setting_position", VARIABLE, "setting %1 starts as x %2 y %3",
                 [variable, number("X", 0), number("Y", 0)], {tooltip: SETTING_TIP}),
 
+      statement("m_stop", CONTROL, "stop this macro", [],
+                {tooltip: "Ends this macro. If another macro ran it, that one carries on"}),
       statement("m_run", CONTROL, "run macro %1", [macro]),
       statement("m_if", CONTROL, "if %1 then", [slot("COND", "Boolean")],
                 {message1: "%1", args1: [stack("THEN")]}),
@@ -177,6 +183,10 @@
                 {tooltip: "A command the editor has no block for, kept as it is in the file"}),
 
       condition("m_always", "always", []),
+      condition("m_text_visible", "text %1 on screen", [slot("TEXT", TEXTISH)], {
+        inputsInline: true,
+        tooltip: "Remembers where it found the text, so only the first time is slow"}),
+      // no longer in the toolbox; kept for macros that have it
       condition("m_button_visible", "button %1 on screen", [button]),
       condition("m_number", "number in %1 %2 %3", [area, ops(["==", "!=", "<", "<=", ">", ">="]), number("VALUE", 0)]),
       condition("m_text", "text in %1 %2 %3", [area, ops(["contains", "equals"]), text("VALUE", "")]),
@@ -206,7 +216,7 @@
     return Blockly.Theme.defineTheme("macro", {
       base: Blockly.Themes.Classic,
       blockStyles: {
-        start_blocks: {colourPrimary: "#FFBF00", hat: "cap"},
+        start_blocks: {colourPrimary: EVENT, hat: "cap"},
         variable_blocks: {colourPrimary: VARIABLE},
       },
     });
@@ -319,6 +329,9 @@
   const TOOLBOX = {
     kind: "categoryToolbox",
     contents: [
+      category("Events", EVENT, [
+        block("m_event"),
+      ]),
       category("Actions", ACTION, [
         block("m_click_text"),
         block("m_click_at", {AT: shadow("m_posval")}),
@@ -340,9 +353,10 @@
         block("m_if_else"),
         block("m_repeat_until"),
         block("m_run"),
+        block("m_stop"),
       ]),
       category("Conditions", CONDITION, [
-        block("m_button_visible"),
+        block("m_text_visible", {TEXT: shadow("m_textval", {TEXT: "Victory"})}),
         block("m_number"),
         block("m_text"),
         block("m_compare", {B: shadow("m_numval")}),

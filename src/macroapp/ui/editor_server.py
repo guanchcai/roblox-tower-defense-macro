@@ -64,6 +64,8 @@ and the app's window:
     POST /api/dock                     body: {"x", "y", "width", "height", "behind"}: puts
                                        Roblox's inside there in the app's window, in front
                                        of it, or behind it if "behind". null lets it go
+                                       -> {"docked", "full_screen": Roblox is in full
+                                       screen, so it can't be put there}
 
 and playing them (see ui_handler.py):
 
@@ -488,7 +490,7 @@ def dock(body):
     if _dock is not None:
         view = body and tuple(int(body[key]) for key in ("x", "y", "width", "height"))
         _dock.place(view, bool(body and body.get("behind")))
-    return {"docked": _dock is not None}
+    return {"docked": _dock is not None, "full_screen": _dock is not None and _dock.full_screen}
 
 
 _ui = None  # the UIHandler, made when a macro first plays

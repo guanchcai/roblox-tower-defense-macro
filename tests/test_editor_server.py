@@ -323,13 +323,16 @@ class TestMemory(EditorTest):
                 server.capture()
 
     def test_dock(self):
-        self.assertEqual(server.dock({"x": 0, "y": 40, "width": 800, "height": 600}), {"docked": False})
-        dock = mock.Mock()
+        self.assertEqual(server.dock({"x": 0, "y": 40, "width": 800, "height": 600}),
+                         {"docked": False, "full_screen": False})
+        dock = mock.Mock(full_screen=False)
         with mock.patch.object(server, "_dock", dock):
             server.dock({"x": 0, "y": 40.0, "width": 800, "height": 600, "behind": True})
             dock.place.assert_called_with((0, 40, 800, 600), True)
-            self.assertEqual(server.dock(None), {"docked": True})
+            self.assertEqual(server.dock(None), {"docked": True, "full_screen": False})
             dock.place.assert_called_with(None, False)
+            dock.full_screen = True  # Roblox in full screen: the page says to press F11
+            self.assertEqual(server.dock(None)["full_screen"], True)
 
     def test_where(self):
         server.add_button("tower", {"screen": "lobby", "name": "play", "text": "Play"})

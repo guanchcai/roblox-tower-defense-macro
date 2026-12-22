@@ -77,7 +77,7 @@ async function openTab(name) {
   for (const button of document.querySelectorAll("#tabs button")) {
     button.classList.toggle("on", button.dataset.tab === name);
   }
-  for (const part of $("panel").children) part.hidden = part.id !== name;
+  for (const part of $("tabBody").children) part.hidden = part.id !== name;
   if (name === "editor") await openEditor();
   else if (name.endsWith("Settings")) await showSettings(name);
 }
@@ -336,19 +336,34 @@ let macroSize = null;   // [width, height] the chosen macro is made at, or null 
 let robloxSize = null;  // [width, height] Roblox is now, or null if it can't be seen
 let wrongSize = false;  // Roblox wasn't the macros' size last time either
 
-// Makes #spot the size Roblox should be (the macro's, or Roblox's own if it's
-// made at any size), and asks for Roblox to be put on it
+const VIEW_MOST = 0.6;  // of the app's width Roblox may take...
+const PANEL_MIN = 420;  // ...and page pixels the panel on the right keeps, however big Roblox is
+
+// `size` ([width, height]), made smaller to fit in the app if it doesn't,
+// keeping its shape
+function fitted(size) {
+  const ratio = devicePixelRatio, main = document.querySelector("main");
+  const most = [Math.min(main.clientWidth * VIEW_MOST, main.clientWidth - PANEL_MIN) * ratio,
+                (main.clientHeight - $("viewBar").offsetHeight) * ratio];
+  const scale = Math.min(1, most[0] / size[0], most[1] / size[1]);
+  return size.map(n => Math.floor(n * scale));
+}
+
+// Makes #spot the size Roblox should be, and asks for Roblox to be put on it:
+// the macro's size, or for a flexible macro Roblox's own, made smaller if it
+// doesn't fit (a macro's size is kept even then: it plays only at that size)
 async function placeRoblox() {
-  const size = macroSize || robloxSize, ratio = devicePixelRatio;  // screen pixels a page pixel
+  const size = macroSize || (robloxSize && fitted(robloxSize)), ratio = devicePixelRatio;  // screen pixels a page pixel
   const spot = $("spot");
   if (size) [spot.style.width, spot.style.height] = size.map(n => `${n / ratio}px`);
   const box = spot.getBoundingClientRect();
-  const {docked} = await api("/api/dock", {}, size && robloxSize ? {
+  const {docked, full_screen} = await api("/api/dock", {}, size && robloxSize ? {
     x: Math.round(box.left * ratio), y: Math.round(box.top * ratio),
     width: size[0], height: size[1], behind: Boolean(picking),
   } : null);
-  $("viewNote").hidden = Boolean(robloxSize && docked);
+  $("viewNote").hidden = Boolean(robloxSize && docked && !full_screen);
   $("viewNote").textContent = !robloxSize ? "Roblox isn't open (or it's minimised)"
+    : full_screen ? "Roblox is in full screen: press F11 in Roblox to bring it in here"
     : "Roblox shows here in the app's own window (python -m macroapp)";
 }
 
@@ -360,7 +375,9 @@ function showSize() {
   $("size").textContent = !robloxSize ? "" : stuck
     ? `Roblox is ${shown(robloxSize)} and won't go to ${shown(macroSize)}, the size ${current} is made at. If it's full screen, press F11 in Roblox.`
     : `Roblox, ${shown(robloxSize)}` + (!current ? "" : macroSize ? `: the size ${current} is made at` : `: ${current} is flexible, it plays at any size`);
-  $("size").className = stuck ? "warning" : "";
+  const tooBig = !stuck && macroSize && fitted(macroSize)[0] < macroSize[0];
+  if (tooBig) $("size").textContent += ", too big to fit in the app: make the app bigger, or Roblox covers part of it";
+  $("size").className = stuck || tooBig ? "warning" : "";
 }
 
 async function viewLoop() {

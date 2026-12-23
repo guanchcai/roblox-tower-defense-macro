@@ -24,6 +24,10 @@ let changed = false;   // edited since it was opened or saved
 let warned = null;     // the block showing the last save's error
 
 relabelOnMove(workspace);
+// Blockly's own questions (naming a variable, ...) in the page too: see dialog.js
+Blockly.dialog.setAlert((message, done) => dialog.alert(message).then(() => done && done()));
+Blockly.dialog.setConfirm((message, done) => dialog.confirm(message).then(done));
+Blockly.dialog.setPrompt((message, value, done) => dialog.prompt(message, value).then(done));
 // "Add Comment" only on blocks whose comment is saved: not on "when macro
 // plays" or a value typed into a slot
 const commentItem = Blockly.ContextMenuRegistry.registry.getItem("blockComment");
@@ -72,8 +76,8 @@ function fillMacros(names, chosen) {
   }
 }
 
-function okToLeave() {
-  return !changed || confirm("This macro has unsaved changes. Throw them away?");
+async function okToLeave() {
+  return !changed || await dialog.confirm("This macro has unsaved changes. Throw them away?", "Throw them away");
 }
 
 async function openGame(name, macro) {
@@ -114,7 +118,7 @@ async function openMacro(gameName, name) {
 // For the app: opens `name` (or the game's first macro), unless it's open already
 window.openFromApp = run(async (gameName, name) => {
   if (open && open.game === gameName && (open.name === name || !name)) return;
-  if (!okToLeave()) return;
+  if (!await okToLeave()) return;
   if (![...$("game").options].some(option => option.value === gameName)) $("game").add(new Option(gameName, gameName));  // made in the app
   $("game").value = gameName;
   await openGame(gameName, name || undefined);
@@ -192,12 +196,12 @@ const NOUN = {button: "button", readable: "area"};
 game.actions = {
   // Asks for a new button or area and saves it; answers its "screen/name"
   async newItem(kind, screen) {
-    screen = screen || ask(`Which screen is the new ${NOUN[kind]} on? (e.g. lobby)`);
+    screen = screen || await ask(`Which screen is the new ${NOUN[kind]} on? (e.g. lobby)`);
     if (!screen) return null;
-    const name = ask(`Name of the new ${NOUN[kind]} on ${screen} (e.g. ${kind === "button" ? "play" : "coins"}):`);
+    const name = await ask(`Name of the new ${NOUN[kind]} on ${screen} (e.g. ${kind === "button" ? "play" : "coins"}):`);
     if (!name) return null;
     if (kind === "button") {
-      const text = ask("The text on the button, as the game shows it:", name.replace(/_/g, " "));
+      const text = await ask("The text on the button, as the game shows it:", name.replace(/_/g, " "));
       if (!text) return null;
       await api("/api/button", {game: open.game}, {screen, name, text});
     } else {
@@ -217,7 +221,7 @@ game.actions = {
     const field = kind === "button" ? "BUTTON" : "AREA";
     const uses = workspace.getAllBlocks(false).filter(block => block.getFieldValue(field) === value).length;
     const warning = uses > 1 ? `\n${uses} blocks use it: they'll stop working until you pick another.` : "";
-    if (!confirm(`Forget the ${NOUN[kind]} ${name} on ${screen}?${warning}`)) return null;
+    if (!await dialog.confirm(`Forget the ${NOUN[kind]} ${name} on ${screen}?${warning}`, "Forget")) return null;
     await api("/api/forget", {game: open.game}, {kind, screen, name});
     const list = kind === "button" ? game.buttons : game.readables;
     const at = list.findIndex(([s, n]) => s === screen && n === name);
@@ -228,8 +232,8 @@ game.actions = {
 
   // A screen only exists through its buttons and areas, so a new one is
   // just remembered here until something is saved on it
-  newScreen() {
-    const name = ask("Name of the new screen (e.g. game_end):");
+  async newScreen() {
+    const name = await ask("Name of the new screen (e.g. game_end):");
     if (name && !game.screens.includes(name)) game.screens.push(name);
     return name;
   },
@@ -239,9 +243,9 @@ game.actions = {
   },
 };
 
-// prompt(), trimmed; null if cancelled, empty, or with a "/" (it separates screen and name)
-function ask(question, answer = "") {
-  const reply = (prompt(question, answer) || "").trim();
+// dialog.prompt, trimmed; null if cancelled, empty, or with a "/" (it separates screen and name)
+async function ask(question, answer = "") {
+  const reply = (await dialog.prompt(question, answer) || "").trim();
   if (reply.includes("/")) {
     show('Names can\'t have a "/" in them', true);
     return null;
@@ -535,7 +539,7 @@ async function showPoint(entries, move) {
 // the macro, under the other settings
 async function newSetting(kind) {
   if (!open) throw new Error("Open a macro first");
-  const name = ask(`Name of the new ${SETTING_KINDS[kind]} setting (e.g. money to place):`);
+  const name = await ask(`Name of the new ${SETTING_KINDS[kind]} setting (e.g. money to place):`);
   if (!name) return;
   const isSetting = block => Boolean(block) && block.type.startsWith("m_setting_");
   const variables = workspace.getVariableMap();
@@ -638,8 +642,8 @@ async function showSettings() {
 // ------------------------------------------------ macros
 
 async function newMacro() {
-  if (!okToLeave()) return;
-  const name = prompt('Name of the new macro (a folder too, like "dungeon1/place_towers"):');
+  if (!await okToLeave()) return;
+  const name = await dialog.prompt('Name of the new macro (a folder too, like "dungeon1/place_towers"):');
   if (!name) return;
   if (game.macros.includes(name)) return show(`There's already a macro called ${name}`, true);
   await api("/api/macro", {game: $("game").value, name}, []);
@@ -652,11 +656,11 @@ function run(action) {
 }
 
 $("game").addEventListener("change", run(async () => {
-  if (!okToLeave()) return ($("game").value = open.game);
+  if (!await okToLeave()) return ($("game").value = open.game);
   await openGame($("game").value);
 }));
 $("macro").addEventListener("change", run(async () => {
-  if (!okToLeave()) return ($("macro").value = open.name);
+  if (!await okToLeave()) return ($("macro").value = open.name);
   await openMacro($("game").value, $("macro").value);
 }));
 $("new").addEventListener("click", run(newMacro));

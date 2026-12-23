@@ -35,6 +35,8 @@ function run(action) {
   return (...args) => action(...args).catch(error => show(error.message, true));
 }
 
+dialog.at($("panel"));  // pop-ups over the panel: Roblox covers the rest of the window
+
 const element = (tag, properties = {}, ...children) => {
   const made = Object.assign(document.createElement(tag), properties);
   made.append(...children);
@@ -105,6 +107,8 @@ function drawColumns() {
     const box = element("div", {className: "column"},
                         ...(items.length ? items : [element("div", {className: "empty", textContent: "Empty"})]));
     box.onclick = event => { if (event.target === box) select(null, level || null); };  // a click off the items
+    dropInto(box, level);
+    box.oncontextmenu = event => showMenu(event, [["New folder", () => newFolder(level)], ["New macro", () => newMacro(level)]]);
     return box;
   };
   $("columns").replaceChildren(...levels.map(column));
@@ -120,23 +124,100 @@ function item(path, kind, state) {
   const button = element("button", {className: `item ${kind} ${state}`, title: path},
                          element("span", {textContent: `${kind === "folder" ? "📁" : "📄"} ${name}`}),
                          element("span", {className: "arrow", textContent: kind === "folder" ? "›" : ""}));
+  const locked = path === PRIMITIVE_FOLDER;
+  const change = [["Rename", () => nameInPlace(path, kind), locked], ["Delete", () => remove(kind, path), locked]];
+  if (!locked) {
+    button.draggable = true;
+    button.ondragstart = event => {
+      dragging = {kind, path};
+      event.dataTransfer.setData("text/plain", path);
+      event.dataTransfer.effectAllowed = "move";
+    };
+    button.ondragend = () => { dragging = null; };
+  }
+  if (kind === "folder") dropInto(button, path);
   if (kind === "folder") {
     button.onclick = () => select(null, path);
+    button.oncontextmenu = event => showMenu(event, [
+      ["New folder in it", () => newFolder(path)], ["New macro in it", () => newMacro(path)], ...change]);
   } else {
     button.onclick = () => select(path);
     button.ondblclick = run(async () => { select(path); await openTab("editor"); });
+    button.oncontextmenu = event => showMenu(event, [
+      ["Edit", async () => { select(path); await openTab("editor"); }], ...change]);
   }
   return button;
 }
 
-// The name typed for something new in folder `where`, or null if cancelled
-function askName(what, where) {
-  const name = (prompt(`Name of the new ${what}${where ? ` in ${where}` : ""}:`) || "").trim().replace(/^\/+|\/+$/g, "");
-  return name ? inside(where, name) : null;
+// The first of base_1, base_2, ... that nothing in folder `where` is called
+function freeName(base, where) {
+  const taken = new Set([...folders, ...macros]);
+  let n = 1;
+  while (taken.has(inside(where, `${base}_${n}`))) n++;
+  return inside(where, `${base}_${n}`);
+}
+
+// Lets the folder or macro at `path` be renamed by typing its name in its
+// place (a folded column comes out from under the next while it is). Enter or
+// clicking elsewhere renames it to what's typed, Esc keeps the name it has.
+// If it isn't shown, a pop-up asks instead
+function nameInPlace(path, kind) {
+  const button = [...document.querySelectorAll("#columns .item")].find(item => item.title === path);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (!button) {
+    return run(async () => renameTo(kind, path, await dialog.prompt(`New name for ${path}:`, name) || ""))();
+  }
+  button.closest(".column").classList.add("renaming");
+  const box = element("input", {className: "naming", value: name, spellcheck: false});
+  button.replaceWith(element("div", {className: `item ${kind} on`},
+                             element("span", {textContent: kind === "folder" ? "📁" : "📄"}), box));
+  box.select();
+  let done = false;
+  const finish = run(async keep => {
+    if (done) return;
+    done = true;
+    try {
+      if (keep) await renameTo(kind, path, box.value);
+    } finally {
+      drawColumns();
+    }
+  });
+  box.onkeydown = event => {
+    if (event.key === "Enter") finish(true);
+    else if (event.key === "Escape") finish(false);
+  };
+  box.onblur = () => finish(true);
+}
+
+// Whether `path` is the folder or macro `of`, or in it
+const isIn = (path, of) => path !== null && (path === of || path.startsWith(`${of}/`));
+
+// `path` with `from` (a folder or macro) renamed to `to`: the same if it isn't it or in it
+const renamedIn = (path, from, to) => (isIn(path, from) ? to + path.slice(from.length) : path);
+
+// Renames the folder or macro at `from` to the path `to`, which moves it if
+// it's in another folder (see dropInto), saying first which macros run it.
+// What's chosen stays chosen
+async function rename(kind, from, to) {
+  const users = await runBy(kind === "folder" ? `${from}/` : from);
+  if (users && !await dialog.confirm(`Rename ${from} to ${to}?${users}`, "Rename")) return;
+  const info = await api(kind === "folder" ? "/api/rename_folder" : "/api/rename", {game, name: from}, {to});
+  current = renamedIn(current, from, to);
+  openFolder = renamedIn(openFolder, from, to);
+  setInfo(info);
+  show(`Renamed it to ${to}`);
+}
+
+// Gives the folder or macro at `path` the name `name`, in the same folder
+async function renameTo(kind, path, name) {
+  name = name.trim();
+  if (!name || name === path.slice(path.lastIndexOf("/") + 1)) return;
+  if (name.includes("/")) throw new Error(`A name can't have "/" in it: to move it, drag it to another folder`);
+  await rename(kind, path, inside(parentOf(path), name));
 }
 
 async function newGame() {
-  const name = (prompt("Name of the new game:") || "").trim();
+  const name = (await dialog.prompt("Name of the new game:") || "").trim();
   if (!name) return;
   fillGames(await api("/api/new_game", {}, {name}), name);
   current = openFolder = null;
@@ -145,21 +226,19 @@ async function newGame() {
   show(`Made ${name}, with its "primitive" folder`);
 }
 
-async function newFolder() {
-  const path = askName("folder", here());
-  if (!path) return;
+// New things are named as they're made (see nameInPlace). A new folder isn't
+// opened (its column would cover its name), nor is a new macro chosen
+async function newFolder(where = here()) {
+  const path = freeName("folder", where);
   setInfo(await api("/api/new_folder", {game}, {name: path}));
-  select(null, path);
+  nameInPlace(path, "folder");
 }
 
-async function newMacro() {
-  const path = askName("macro", here());
-  if (!path) return;
-  if (macros.includes(path)) throw new Error(`There's already a macro called ${path}`);
+async function newMacro(where = here()) {
+  const path = freeName("macro", where);
   await api("/api/macro", {game, name: path}, []);
   await reloadMacros();
-  select(path);
-  await openTab("editor");
+  nameInPlace(path, "macro");
 }
 
 // "These macros run it: ..." or "". `name` "summer/" for the macros in a folder
@@ -168,33 +247,85 @@ async function runBy(name) {
   return users.length ? `\n\nThese run it or use its events, and would need changing: ${users.join(", ")}` : "";
 }
 
-async function renameChosen() {
-  const [kind, name] = current ? ["macro", current] : ["folder", openFolder];
-  if (name === null) throw new Error("Choose a macro or folder first");
-  const to = (prompt(`New name for the ${kind} ${name} (change the folders in it to move it):`, name) || "")
-    .trim().replace(/^\/+|\/+$/g, "");
-  if (!to || to === name) return;
-  const users = await runBy(kind === "folder" ? `${name}/` : name);
-  if (users && !confirm(`Rename ${name} to ${to}?${users}`)) return;
-  const info = await api(kind === "folder" ? "/api/rename_folder" : "/api/rename", {game, name}, {to});
-  if (kind === "folder") openFolder = to; else current = to;
-  setInfo(info);
-  show(`Renamed it to ${to}`);
+// The chosen macro, or else the open folder, as [kind, path]
+function chosen() {
+  const picked = current ? ["macro", current] : ["folder", openFolder];
+  if (picked[1] === null) throw new Error("Choose a macro or folder first");
+  return picked;
 }
 
-async function deleteChosen() {
-  const [kind, name] = current ? ["macro", current] : ["folder", openFolder];
-  if (name === null) throw new Error("Choose a macro or folder first");
-  const count = macros.filter(macro => macro.startsWith(`${name}/`)).length;
-  const what = kind === "folder" ? `the folder ${name}${count ? ` and the ${count} macro(s) in it` : ""}` : name;
-  if (!confirm(`Delete ${what}? It goes to data/trash/${game}/, in case you want it back.` +
-               await runBy(kind === "folder" ? `${name}/` : name))) return;
-  const info = await api(kind === "folder" ? "/api/delete_folder" : "/api/delete", {game, name}, {});
-  current = null;
-  openFolder = parentOf(name) || null;
-  setInfo(info);
-  show(`Deleted ${name}`);
+async function renameChosen() {
+  const [kind, path] = chosen();
+  nameInPlace(path, kind);
 }
+
+const deleteChosen = () => remove(...chosen());
+
+// Deletes the folder or macro at `path`, once it's OK'd. If what's chosen was
+// in it, the folder it was in is opened instead
+async function remove(kind, path) {
+  const count = macros.filter(macro => macro.startsWith(`${path}/`)).length;
+  const what = kind === "folder" ? `the folder ${path}${count ? ` and the ${count} macro(s) in it` : ""}` : path;
+  if (!await dialog.confirm(`Delete ${what}? It goes to data/trash/${game}/, in case you want it back.` +
+                            await runBy(kind === "folder" ? `${path}/` : path), "Delete")) return;
+  const info = await api(kind === "folder" ? "/api/delete_folder" : "/api/delete", {game, name: path}, {});
+  if (isIn(current, path) || isIn(openFolder, path)) {
+    current = null;
+    openFolder = parentOf(path) || null;
+  }
+  setInfo(info);
+  show(`Deleted ${path}`);
+}
+
+// ------------------------------------------------ dragging
+
+let dragging = null;  // {kind, path} of the folder or macro being dragged
+
+// Lets what's dragged be dropped on `target` (a folder, or a column), to move
+// it into `folder` ("" for the game's). Not where it already is, nor a folder
+// into itself
+function dropInto(target, folder) {
+  const allowed = () => dragging && parentOf(dragging.path) !== folder && !isIn(folder, dragging.path);
+  target.ondragover = event => {
+    if (!allowed()) return;  // passes it on to the column around
+    event.preventDefault();
+    event.stopPropagation();
+    target.classList.add("dropHere");
+  };
+  target.ondragleave = event => { if (!target.contains(event.relatedTarget)) target.classList.remove("dropHere"); };
+  target.ondrop = run(async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    target.classList.remove("dropHere");
+    if (!allowed()) return;
+    const {kind, path} = dragging;
+    dragging = null;
+    await rename(kind, path, inside(folder, path.slice(path.lastIndexOf("/") + 1)));
+  });
+}
+
+// ------------------------------------------------ right-click menu
+
+// A menu at the mouse: `entries` are [label, action, disabled]
+function showMenu(event, entries) {
+  event.preventDefault();
+  event.stopPropagation();  // a menu for an item, not also for the column it's in
+  closeMenu();
+  const menu = element("div", {id: "menu"}, ...entries.map(([label, action, disabled]) => {
+    const entry = element("button", {textContent: label, disabled: Boolean(disabled)});
+    entry.onclick = () => { closeMenu(); run(async () => action())(); };
+    return entry;
+  }));
+  document.body.append(menu);
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(event.clientX, innerWidth - box.width - 4)}px`;
+  menu.style.top = `${Math.min(event.clientY, innerHeight - box.height - 4)}px`;
+}
+
+const closeMenu = () => { if ($("menu")) $("menu").remove(); };
+document.addEventListener("pointerdown", event => { if (!event.target.closest("#menu")) closeMenu(); });
+document.addEventListener("keydown", event => { if (event.key === "Escape") closeMenu(); });
+window.addEventListener("blur", closeMenu);
 
 // ------------------------------------------------ settings
 
@@ -298,7 +429,8 @@ const editorHasChanges = () => {
 // ------------------------------------------------ playing
 
 async function play() {
-  if (editorHasChanges() && !confirm(`${current} has unsaved changes in the editor. Play the saved version?`)) return;
+  if (editorHasChanges() &&
+      !await dialog.confirm(`${current} has unsaved changes in the editor. Play the saved version?`, "Play")) return;
   show(`Starting ${current}...`);
   await api("/api/play", {game, name: current}, {});
   show("Playing: F4 pauses, F2 stops");

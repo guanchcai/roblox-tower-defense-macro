@@ -42,18 +42,27 @@
     .column + .column { margin-left: -130px; box-shadow: -4px 0 10px rgba(0, 0, 0, 0.18); }
     .column:not(:last-child) .item { width: 72px; }
     .column:not(:last-child) .arrow { display: none; }
+    .column.renaming { z-index: 1; box-shadow: 4px 0 10px rgba(0, 0, 0, 0.18); }
+    .column.renaming .item { width: 100%; }
     .column .item { display: flex; justify-content: space-between; width: 100%; border: none; background: none;
                     padding: 4px 8px; border-radius: 4px; text-align: left; white-space: nowrap; }
     .column .item span:first-child { overflow: hidden; text-overflow: ellipsis; }
+    .column .item .naming { flex: 1; min-width: 0; margin-left: 4px; font: inherit; padding: 0 2px; }
     .column .item:hover { background: #eef3ff; }
     .column .item.open { background: #dde3ea; }
     .column .item.on { background: #4C97FF; color: white; }
     .column .arrow { color: #888; margin-left: 6px; }
     .column .item.on .arrow { color: white; }
     .column .empty { color: #999; padding: 6px 8px; }
+    .column.dropHere { background: #eef3ff; }
+    .column .item.dropHere { outline: 2px dashed #4C97FF; outline-offset: -2px; }
     .settings { display: grid; grid-template-columns: auto auto auto; gap: 8px 12px; align-items: center; justify-content: start; }
     .settings small { display: block; color: #555; max-width: 28em; }
     .settings input[type=number] { width: 7em; }
+    #menu { position: fixed; z-index: 900; display: flex; flex-direction: column; min-width: 150px; padding: 4px;
+            background: white; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); }
+    #menu button { border: none; background: none; text-align: left; padding: 5px 10px; border-radius: 4px; }
+    #menu button:hover:not(:disabled) { background: #4C97FF; color: white; }
     #editor { width: 100%; height: 100%; border: none; display: block; padding: 0; }
   </style>
 </head>
@@ -87,10 +96,11 @@
             <button id="newFolder">New folder</button>
             <button id="newMacro">New macro</button>
             <button id="edit">Edit</button>
-            <button id="rename">Rename or move</button>
+            <button id="rename">Rename</button>
             <button id="delete">Delete</button>
           </div>
           <div class="note">Click a folder to open it, a macro to choose it, and double-click a macro to edit it.
+Right-click for more, and drag macros and folders to move them.
 New folders and macros go in the open folder. The macros in "primitive" have their settings in Global settings.</div>
           <div id="columns"></div>
         </div>
@@ -108,6 +118,7 @@ New folders and macros go in the open folder. The macros in "primitive" have the
       </div>
     </section>
   </main>
+  <script src="editor/dialog.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

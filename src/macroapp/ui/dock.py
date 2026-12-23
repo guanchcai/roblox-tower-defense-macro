@@ -5,9 +5,13 @@ the app whenever either of them is brought to the front.
 Roblox stays its own window (making it part of the app's window would tie the
 two programs together, so one freezing would freeze the other): the Dock just
 moves it there 50 times a second, following the app when it moves. Roblox in
-full screen can't be moved, so it's taken out with F11.
+full screen can't be moved, so it's taken out with F11. Its title bar comes
+back when the app ends, even if it's force-quit (see _start_guard).
 """
 import ctypes
+import os
+import subprocess
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -24,6 +28,7 @@ SW_RESTORE = 9
 GW_HWNDNEXT, GW_HWNDPREV = 2, 3  # GetWindow: the window below, above
 HWND_TOP = None        # SetWindowPos: in front of all other (not always-on-top) windows
 GWL_EXSTYLE, WS_EX_TOPMOST = -20, 0x8
+SYNCHRONIZE, INFINITE = 0x00100000, 0xFFFFFFFF  # OpenProcess: to wait for it; WaitForSingleObject: no time limit
 MONITOR_DEFAULTTONEAREST = 2
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x1, 0x2, 0x4, 0x10, 0x20
 
@@ -42,8 +47,8 @@ class Dock:
         self.full_screen = False  # Roblox is in full screen, so it isn't kept
         self._pressed_f11 = False # F11 was pressed for this time in full screen
         self._tried_f11 = 0.0     # time.monotonic() it last couldn't be
-        self._roblox = None   # the window being kept, and its style before
-        self._style = None
+        self._roblox = None   # the window being kept
+        self._guarded = set() # windows a helper will give their title bar back (see _start_guard)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -129,18 +134,55 @@ class Dock:
     def _take(self, roblox):
         if user32.IsZoomed(roblox):  # a maximised window won't move
             user32.ShowWindow(roblox, SW_RESTORE)
-        self._roblox, self._style = roblox, user32.GetWindowLongW(roblox, GWL_STYLE)
-        self._set_style(self._style & ~FRAME)
+        if roblox not in self._guarded:
+            self._guarded.add(roblox)
+            _start_guard(roblox)
+        self._roblox = roblox
+        _set_frame(roblox, False)
 
     def _let_go(self):
-        if self._roblox is not None and user32.IsWindow(self._roblox):
-            self._set_style(self._style)
-        self._roblox = self._style = None
+        # The frame is put back, not the style Roblox had when taken: if an
+        # earlier app was force-quit it had none then. Not in full screen,
+        # which has none
+        if self._roblox is not None and user32.IsWindow(self._roblox) and not _fills_screen(self._roblox):
+            _set_frame(self._roblox, True)
+        self._roblox = None
 
-    def _set_style(self, style):
-        user32.SetWindowLongW(self._roblox, GWL_STYLE, style)
-        user32.SetWindowPos(self._roblox, None, 0, 0, 0, 0,  # so Windows redraws the frame
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+
+def _set_frame(window, on):
+    """Gives `window` its title bar and borders back, or takes them away."""
+    style = user32.GetWindowLongW(window, GWL_STYLE)
+    user32.SetWindowLongW(window, GWL_STYLE, style | FRAME if on else style & ~FRAME)
+    user32.SetWindowPos(window, None, 0, 0, 0, 0,  # so Windows redraws the frame
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+
+
+def _start_guard(window):
+    """Starts a hidden helper program that gives `window` its title bar back
+    once this one ends, however it ends: a force-quit app never gets to."""
+    command = [sys.executable, "-m", "macroapp.ui.dock", "--guard", str(os.getpid()), str(window)]
+    flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    # out of the job of a terminal or debugger, which would end it along with the app
+    for extra in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):
+        try:
+            subprocess.Popen(command, creationflags=flags | extra, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            continue  # the job doesn't let it out
+
+
+def _guard(pid, window):
+    """The helper: waits for program `pid` to end, then gives `window` (if
+    it's still there, and not in full screen) its title bar back."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    process = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+    if process:
+        kernel32.WaitForSingleObject(process, INFINITE)
+    if user32.IsWindow(window) and not _fills_screen(window):
+        _set_frame(window, True)
 
 
 class _MonitorInfo(ctypes.Structure):  # Windows' MONITORINFO
@@ -182,3 +224,7 @@ def _above(window, other):
             return True
         below = user32.GetWindow(below, GW_HWNDNEXT)
     return False
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--guard"]:
+    _guard(int(sys.argv[2]), int(sys.argv[3]))

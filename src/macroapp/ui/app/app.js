@@ -545,8 +545,8 @@ $("game").addEventListener("change", run(async () => {
   else if (tab.endsWith("Settings")) await showSettings(tab);
 }));
 $("newGame").addEventListener("click", run(newGame));
-$("newFolder").addEventListener("click", run(newFolder));
-$("newMacro").addEventListener("click", run(newMacro));
+$("newFolder").addEventListener("click", run(() => newFolder()));  // not newFolder(event)
+$("newMacro").addEventListener("click", run(() => newMacro()));
 $("edit").addEventListener("click", run(() => openTab("editor")));
 $("rename").addEventListener("click", run(renameChosen));
 $("delete").addEventListener("click", run(deleteChosen));

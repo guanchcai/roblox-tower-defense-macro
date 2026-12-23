@@ -1,12 +1,8 @@
-"""Keeps the Roblox window in the app's window: its inside over the app's view
-of it, at the size the page asks for, without a title bar, and just in front of
-the app whenever either of them is brought to the front.
+"""Keeps the Roblox window over the app's view of it, without a title bar.
 
-Roblox stays its own window (making it part of the app's window would tie the
-two programs together, so one freezing would freeze the other): the Dock just
-moves it there 50 times a second, following the app when it moves. Roblox in
-full screen can't be moved, so it's taken out with F11. Its title bar comes
-back when the app ends, even if it's force-quit (see _start_guard).
+Roblox stays its own window, moved there 50 times a second: making it a child
+of the app's would tie the two programs together, so one freezing would freeze
+the other.
 """
 import ctypes
 import os
@@ -21,14 +17,14 @@ from macroapp.vision.roblox_window import _client_area, _roblox_hwnd, focus_wind
 
 TICK = 0.02            # seconds between checks
 KEY_WAIT = 0.05        # seconds Roblox needs in front before it takes keys (0 is too soon)
-F11_RETRY = 2.0        # seconds before trying again to press F11, if Roblox wouldn't come to the front
+F11_RETRY = 2.0        # seconds before trying F11 again, if Roblox wouldn't come to the front
 GWL_STYLE = -16
 FRAME = 0x00C00000 | 0x00040000   # WS_CAPTION | WS_THICKFRAME: the title bar and borders
 SW_RESTORE = 9
 GW_HWNDNEXT, GW_HWNDPREV = 2, 3  # GetWindow: the window below, above
 HWND_TOP = None        # SetWindowPos: in front of all other (not always-on-top) windows
 GWL_EXSTYLE, WS_EX_TOPMOST = -20, 0x8
-SYNCHRONIZE, INFINITE = 0x00100000, 0xFFFFFFFF  # OpenProcess: to wait for it; WaitForSingleObject: no time limit
+SYNCHRONIZE, INFINITE = 0x00100000, 0xFFFFFFFF
 MONITOR_DEFAULTTONEAREST = 2
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x1, 0x2, 0x4, 0x10, 0x20
 
@@ -45,10 +41,10 @@ class Dock:
                               # the top left of the app's inside. None: let Roblox go
         self.behind = False   # True: keep Roblox behind the app, to see what's under it
         self.full_screen = False  # Roblox is in full screen, so it isn't kept
-        self._pressed_f11 = False # F11 was pressed for this time in full screen
-        self._tried_f11 = 0.0     # time.monotonic() it last couldn't be
+        self._pressed_f11 = False # for this time in full screen
+        self._tried_f11 = 0.0     # time.monotonic() F11 last couldn't be pressed
         self._roblox = None   # the window being kept
-        self._guarded = set() # windows a helper will give their title bar back (see _start_guard)
+        self._guarded = set() # windows with a _start_guard helper
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -69,11 +65,7 @@ class Dock:
     def _keep(self, view, behind):
         app = user32.FindWindowW(None, self.title)
         roblox = self.find_roblox() if app and view else None
-        # Roblox in full screen (F11) won't move, and covers everything. F11
-        # in Roblox takes it out, so press it, once: if it's still in full
-        # screen after, leave it alone rather than keep pressing F11 (the
-        # page then asks for it). If Windows wouldn't bring Roblox to the
-        # front, nothing was pressed: try again a little later
+        # Full screen won't move: press F11 once, not again if it stays (F11 toggles)
         self.full_screen = bool(roblox) and _fills_screen(roblox)
         if roblox != self._roblox or self.full_screen:
             self._let_go()
@@ -106,14 +98,11 @@ class Dock:
             if _above(roblox, app):
                 user32.SetWindowPos(roblox, app, 0, 0, 0, 0, order)  # puts Roblox just below the app
             return
-        # The two go together: whichever is brought to the front (clicked, or
-        # picked with Alt+Tab, which lists Roblox first), the other comes too,
-        # Roblox just in front of the app
+        # Whichever is brought to the front, the other comes too
         front = user32.GetForegroundWindow()
         if front in (app, roblox) and _shown_below(roblox) != app:
             if front == app:
-                # Windows ignores putting another program's window in front of
-                # the one in use, but allows putting it under the window above it
+                # Windows ignores HWND_TOP for another program's window, not this
                 above = user32.GetWindow(app, GW_HWNDPREV)
                 if above and user32.GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST:
                     above = HWND_TOP  # under an always-on-top window, Roblox would become one
@@ -122,9 +111,7 @@ class Dock:
                 user32.SetWindowPos(app, roblox, 0, 0, 0, 0, order)  # puts the app just below Roblox
 
     def leave_full_screen(self, roblox):
-        """Presses F11 in Roblox, which must be in front for it to count (it
-        ignores keys sent to it in the background). False if Windows wouldn't
-        bring it to the front, so nothing was pressed."""
+        """False if Roblox wouldn't come to the front, which it must to take keys."""
         if not focus_window(roblox):
             return False
         time.sleep(KEY_WAIT)
@@ -141,16 +128,14 @@ class Dock:
         _set_frame(roblox, False)
 
     def _let_go(self):
-        # The frame is put back, not the style Roblox had when taken: if an
-        # earlier app was force-quit it had none then. Not in full screen,
-        # which has none
+        # The frame, not the style it had when taken: after a force-quit it had none
         if self._roblox is not None and user32.IsWindow(self._roblox) and not _fills_screen(self._roblox):
             _set_frame(self._roblox, True)
         self._roblox = None
 
 
 def _set_frame(window, on):
-    """Gives `window` its title bar and borders back, or takes them away."""
+    """Gives `window` its title bar and borders, or takes them away."""
     style = user32.GetWindowLongW(window, GWL_STYLE)
     user32.SetWindowLongW(window, GWL_STYLE, style | FRAME if on else style & ~FRAME)
     user32.SetWindowPos(window, None, 0, 0, 0, 0,  # so Windows redraws the frame
@@ -158,23 +143,22 @@ def _set_frame(window, on):
 
 
 def _start_guard(window):
-    """Starts a hidden helper program that gives `window` its title bar back
-    once this one ends, however it ends: a force-quit app never gets to."""
+    """Starts a hidden program that gives `window` its title bar back once this
+    one ends, as a force-quit app can't."""
     command = [sys.executable, "-m", "macroapp.ui.dock", "--guard", str(os.getpid()), str(window)]
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    # out of the job of a terminal or debugger, which would end it along with the app
+    # out of a terminal's or debugger's job, which would end it with the app
     for extra in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):
         try:
             subprocess.Popen(command, creationflags=flags | extra, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         except OSError:
-            continue  # the job doesn't let it out
+            continue
 
 
 def _guard(pid, window):
-    """The helper: waits for program `pid` to end, then gives `window` (if
-    it's still there, and not in full screen) its title bar back."""
+    """The helper's work: once program `pid` ends, gives `window` its title bar back."""
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -191,9 +175,8 @@ class _MonitorInfo(ctypes.Structure):  # Windows' MONITORINFO
 
 
 def _fills_screen(window):
-    """Whether `window` covers its whole screen, taskbar too, as Roblox does in
-    full screen (give or take a pixel). Not if it's maximised, which can too
-    when the taskbar hides itself."""
+    """Whether `window` covers its whole screen, as in full screen. Not if
+    maximised, which can too when the taskbar hides."""
     if user32.IsZoomed(window):
         return False
     outer = wintypes.RECT()
@@ -207,9 +190,7 @@ def _fills_screen(window):
 
 
 def _shown_below(window):
-    """The first window below `window` that can be seen. (Hidden ones come in
-    between: Windows keeps a program's own, such as its typing helpers, just
-    in front of it.)"""
+    """The first visible window below `window`: a program's hidden ones sit just above it."""
     below = user32.GetWindow(window, GW_HWNDNEXT)
     while below and not user32.IsWindowVisible(below):
         below = user32.GetWindow(below, GW_HWNDNEXT)

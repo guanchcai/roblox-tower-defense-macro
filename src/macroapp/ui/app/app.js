@@ -92,8 +92,7 @@ const inside = (folder, name) => (folder ? `${folder}/${name}` : name);
 // The folder new things go in: the chosen one, or the chosen macro's ("" for the game's)
 const here = () => (openFolder !== null ? openFolder : current ? parentOf(current) : "");
 
-// Like a Mac's Finder in columns: the game's folder, then each folder down to
-// the chosen one or the chosen macro's, each to the right of the one it's in
+// Finder-style columns, from the game's folder down to here()
 function drawColumns() {
   const open = here();
   const levels = ["", ...open.split("/").filter(Boolean).map((_, i, parts) => parts.slice(0, i + 1).join("/"))];
@@ -149,7 +148,7 @@ function item(path, kind, state) {
   return button;
 }
 
-// The first of base_1, base_2, ... that nothing in folder `where` is called
+// The first free base_n in `where`
 function freeName(base, where) {
   const taken = new Set([...folders, ...macros]);
   let n = 1;
@@ -157,10 +156,7 @@ function freeName(base, where) {
   return inside(where, `${base}_${n}`);
 }
 
-// Lets the folder or macro at `path` be renamed by typing its name in its
-// place (a folded column comes out from under the next while it is). Enter or
-// clicking elsewhere renames it to what's typed, Esc keeps the name it has.
-// If it isn't shown, a pop-up asks instead
+// Enter or clicking off renames, Esc doesn't. If `path` isn't shown, a pop-up asks
 function nameInPlace(path, kind) {
   const button = [...document.querySelectorAll("#columns .item")].find(item => item.title === path);
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -189,15 +185,11 @@ function nameInPlace(path, kind) {
   box.onblur = () => finish(true);
 }
 
-// Whether `path` is the folder or macro `of`, or in it
 const isIn = (path, of) => path !== null && (path === of || path.startsWith(`${of}/`));
 
-// `path` with `from` (a folder or macro) renamed to `to`: the same if it isn't it or in it
 const renamedIn = (path, from, to) => (isIn(path, from) ? to + path.slice(from.length) : path);
 
-// Renames the folder or macro at `from` to the path `to`, which moves it if
-// it's in another folder (see dropInto), saying first which macros run it.
-// What's chosen stays chosen
+// Also moves, if `to` is in another folder. Asks first if other macros run it
 async function rename(kind, from, to) {
   const users = await runBy(kind === "folder" ? `${from}/` : from);
   if (users && !await dialog.confirm(`Rename ${from} to ${to}?${users}`, "Rename")) return;
@@ -208,7 +200,6 @@ async function rename(kind, from, to) {
   show(`Renamed it to ${to}`);
 }
 
-// Gives the folder or macro at `path` the name `name`, in the same folder
 async function renameTo(kind, path, name) {
   name = name.trim();
   if (!name || name === path.slice(path.lastIndexOf("/") + 1)) return;
@@ -226,8 +217,7 @@ async function newGame() {
   show(`Made ${name}, with its "primitive" folder`);
 }
 
-// New things are named as they're made (see nameInPlace). A new folder isn't
-// opened (its column would cover its name), nor is a new macro chosen
+// Not opened or chosen: a new folder's column would cover its name
 async function newFolder(where = here()) {
   const path = freeName("folder", where);
   setInfo(await api("/api/new_folder", {game}, {name: path}));
@@ -247,7 +237,7 @@ async function runBy(name) {
   return users.length ? `\n\nThese run it or use its events, and would need changing: ${users.join(", ")}` : "";
 }
 
-// The chosen macro, or else the open folder, as [kind, path]
+// [kind, path] of the chosen macro, or else the open folder
 function chosen() {
   const picked = current ? ["macro", current] : ["folder", openFolder];
   if (picked[1] === null) throw new Error("Choose a macro or folder first");
@@ -261,8 +251,7 @@ async function renameChosen() {
 
 const deleteChosen = () => remove(...chosen());
 
-// Deletes the folder or macro at `path`, once it's OK'd. If what's chosen was
-// in it, the folder it was in is opened instead
+// Asks first. If what's chosen was in it, its folder is opened instead
 async function remove(kind, path) {
   const count = macros.filter(macro => macro.startsWith(`${path}/`)).length;
   const what = kind === "folder" ? `the folder ${path}${count ? ` and the ${count} macro(s) in it` : ""}` : path;
@@ -281,9 +270,7 @@ async function remove(kind, path) {
 
 let dragging = null;  // {kind, path} of the folder or macro being dragged
 
-// Lets what's dragged be dropped on `target` (a folder, or a column), to move
-// it into `folder` ("" for the game's). Not where it already is, nor a folder
-// into itself
+// Moves what's dropped on `target` into `folder`: not where it already is, nor into itself
 function dropInto(target, folder) {
   const allowed = () => dragging && parentOf(dragging.path) !== folder && !isIn(folder, dragging.path);
   target.ondragover = event => {
@@ -306,7 +293,7 @@ function dropInto(target, folder) {
 
 // ------------------------------------------------ right-click menu
 
-// A menu at the mouse: `entries` are [label, action, disabled]
+// `entries`: [label, action, disabled]
 function showMenu(event, entries) {
   event.preventDefault();
   event.stopPropagation();  // a menu for an item, not also for the column it's in
@@ -468,11 +455,10 @@ let macroSize = null;   // [width, height] the chosen macro is made at, or null 
 let robloxSize = null;  // [width, height] Roblox is now, or null if it can't be seen
 let wrongSize = false;  // Roblox wasn't the macros' size last time either
 
-const VIEW_MOST = 0.6;  // of the app's width Roblox may take...
-const PANEL_MIN = 420;  // ...and page pixels the panel on the right keeps, however big Roblox is
+const VIEW_MOST = 0.6;  // of the app's width Roblox may take
+const PANEL_MIN = 420;  // page pixels the panel always keeps
 
-// `size` ([width, height]), made smaller to fit in the app if it doesn't,
-// keeping its shape
+// `size` shrunk to fit, keeping its shape
 function fitted(size) {
   const ratio = devicePixelRatio, main = document.querySelector("main");
   const most = [Math.min(main.clientWidth * VIEW_MOST, main.clientWidth - PANEL_MIN) * ratio,
@@ -481,9 +467,7 @@ function fitted(size) {
   return size.map(n => Math.floor(n * scale));
 }
 
-// Makes #spot the size Roblox should be, and asks for Roblox to be put on it:
-// the macro's size, or for a flexible macro Roblox's own, made smaller if it
-// doesn't fit (a macro's size is kept even then: it plays only at that size)
+// A macro's own size isn't shrunk: it only plays at that size
 async function placeRoblox() {
   const size = macroSize || (robloxSize && fitted(robloxSize)), ratio = devicePixelRatio;  // screen pixels a page pixel
   const spot = $("spot");

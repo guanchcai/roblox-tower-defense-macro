@@ -1,11 +1,9 @@
-// Pop-ups drawn in the page itself, used by the app and the editor instead of
-// the browser's alert, confirm and prompt. Those show over the middle of the
-// app's window, where the Roblox window covers them; these show in
-// dialog.at(element) (the whole page if not set), which can be kept clear of it.
+// In-page alert/confirm/prompt: the browser's show mid-window, under Roblox.
+// They show in dialog.at(element), or the whole page.
 //
 //   await dialog.alert("Done")
-//   if (await dialog.confirm("Delete it?", "Delete")) ...   true or false
-//   const name = await dialog.prompt("Name:", "start")     what's typed, or null if cancelled
+//   await dialog.confirm("Delete it?", "Delete")   true or false
+//   await dialog.prompt("Name:", "start")          what's typed, or null
 "use strict";
 
 const dialog = (() => {
@@ -27,7 +25,7 @@ const dialog = (() => {
     return made;
   };
 
-  // Answers what `ok` gives once OK is pressed (or Enter), null for Cancel (or Esc)
+  // Enter is OK, Esc is Cancel (null)
   function open(message, {value = null, ok = "OK", cancel = "Cancel"} = {}) {
     if (!document.getElementById("dialogStyle")) {
       document.head.append(make("style", {id: "dialogStyle", textContent: STYLE}));
@@ -53,7 +51,7 @@ const dialog = (() => {
         else if (event.key === "Escape") close(null);
         else return;
         event.preventDefault();
-        event.stopPropagation();  // so Esc doesn't also do what it does in the page
+        event.stopPropagation();  // or Esc would also act in the page
       };
       document.addEventListener("keydown", keys, true);
       okButton.onclick = () => close(box ? box.value : true);

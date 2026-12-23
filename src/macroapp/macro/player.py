@@ -12,6 +12,7 @@ from macroapp.input.controller import Controller
 from macroapp.macro.command import (ActionCommand, Command, CommandType, Event, InputType,
                                     JumpIfNot, MacroBody, PressType, SetVar, TypeVar, WaitCommand,
                                     WaitUntil, type_commands)
+from macroapp.macro.conditions import CutOff, background
 from macroapp.macro.reporter import NotFound, NotSet
 
 POLL_INTERVAL = 0.1  # seconds between checks of a wait-until condition, and of events
@@ -72,6 +73,7 @@ class Task:
     watching: bool = False                  # an event is being checked, or will be soon
     pending: tuple | None = None            # (its file's frame, event) that's met but hasn't started
     event_turn: int = 0                     # events are checked in turn, one at a time
+    cut_off: bool = False                   # the last event check gave way to the macro's reads
     event_rest: float = 0.0                 # no event is checked before this
     deadline: float | None = None
     clock: float = 0.0                      # when the macro should be now; waits count from here
@@ -500,6 +502,12 @@ class MacroPlayer():
         scope, event = events[task.event_turn % len(events)]
         task.event_turn += 1
         variables = dict(task.variables)
+        # cut off last time: this time it finishes
+        cuttable, task.cut_off = not task.cut_off, False
+
+        def check():
+            with background(cuttable):
+                return event.condition.is_met(variables)
 
         def report(future):  # runs on the worker thread
             if future.cancelled():
@@ -508,7 +516,7 @@ class MacroPlayer():
             self.inbox.put(EventChecked(task, scope, event, None if error else future.result(), error))
 
         task.watching = True
-        self.pool.submit(lambda: event.condition.is_met(variables)).add_done_callback(report)
+        self.pool.submit(check).add_done_callback(report)
 
     def _watch_events_at(self, task: Task, when):
         def watch():
@@ -522,8 +530,12 @@ class MacroPlayer():
         task.watching = False
         if task.state in (TaskState.DONE, TaskState.PAUSED):
             return  # resuming checks again
+        if isinstance(error, CutOff):  # the same event again next
+            task.cut_off = True
+            task.event_turn -= 1
+            self._watch_events_at(task, now() + POLL_INTERVAL)
         # a variable with no value yet just means not met: the macro may be about to set it
-        if error is not None and not isinstance(error, NotSet) and scope in self._scopes(task):
+        elif error is not None and not isinstance(error, NotSet) and scope in self._scopes(task):
             self._fail(task, f"couldn't check for the event {event.condition}: {error!r}")
         elif result:
             task.pending = (scope, event)

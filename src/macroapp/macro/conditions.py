@@ -2,6 +2,7 @@ import operator
 import re
 import threading
 import time
+from contextlib import contextmanager
 
 from macroapp.vision.area import Area, AreaType
 from macroapp.game_profile import GameProfile, size_key
@@ -29,7 +30,64 @@ class Condition:
 
 _reader = None
 _reader_lock = threading.Lock()  # guards creating the reader
-_read_lock = threading.Lock()    # one read at a time: the player checks on two worker threads
+
+
+class CutOff(Exception):
+    """Raised in an event check that gave way to the macro's read."""
+
+
+class _ReadTurns:
+    """One screen read at a time; the macro's go before event checks'."""
+
+    def __init__(self):
+        self._changed = threading.Condition()
+        self._reading = False
+        self._macro_waiting = 0
+        self._thread = threading.local()  # .background, .cuttable
+
+    def __call__(self):
+        return self._turn()
+
+    @contextmanager
+    def _turn(self):
+        background = getattr(self._thread, "background", False)
+        with self._changed:
+            if not background:
+                self._macro_waiting += 1
+            try:
+                while self._reading or (background and self._macro_waiting):
+                    self._changed.wait()
+            finally:
+                if not background:
+                    self._macro_waiting -= 1
+            self._reading = True
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._reading = False
+                self._changed.notify_all()
+
+    def give_way(self):
+        """Raises CutOff in a cuttable event check while the macro waits."""
+        thread = self._thread
+        if getattr(thread, "background", False) and thread.cuttable and self._macro_waiting:
+            raise CutOff()
+
+
+_turns = _ReadTurns()
+
+
+@contextmanager
+def background(cuttable=True):
+    """Marks this thread's reads as an event check's. An uncuttable one
+    finishes even if the macro waits, so a busy macro can't starve events."""
+    thread = _turns._thread
+    thread.background, thread.cuttable = True, cuttable
+    try:
+        yield
+    finally:
+        thread.background = False
 
 
 def shared_reader():
@@ -73,10 +131,8 @@ class FindText(Condition):
         a margin, in a new screenshot (the last click may have changed the
         screen). Not there means not met; the player checks again until its
         time runs out.
-      - if it never was: the whole window, storing where it was found so
-        later checks only look there. Whole-window searches share what they
-        read for up to WINDOW_TEXT_AGE seconds (see
-        ScreenReader.read_window_biggest_first), so the window may be that old.
+      - if it never was: the whole window (which may be up to WINDOW_TEXT_AGE
+        seconds old, see read_window_biggest_first), storing where it was found.
 
     Registered as "button_visible", and also made by click_text.
     """
@@ -164,10 +220,11 @@ class FindText(Condition):
         OCR misreads small pictures more ("Play" as "lay").
         """
         boxes = []
-        with _read_lock:
+        with _turns():
             reading = _reading(region, whole_window=stored is None)
             try:
                 for box in reading:
+                    _turns.give_way()
                     boxes.append(box)
                     if stored is None and find_phrase(boxes, text):
                         break
@@ -196,10 +253,8 @@ def find_anywhere(text):
     """The position of `text` in the Roblox window (see text_match.find_phrase):
     its middle, from the window's top left. None if it isn't there.
 
-    Reads the whole window, biggest text first, and stops at the first match,
-    like FindText's first search (and shares what it reads with it, see
-    _reading). Nothing is saved: the text can be anything, so there's no
-    button to save it for.
+    Reads the whole window like FindText's first search, but saves nothing:
+    the text can be anything, so there's no button to save it for.
     """
     from macroapp.vision.roblox_window import get_roblox_area  # see FindText.is_met
     window = get_roblox_area()
@@ -208,21 +263,20 @@ def find_anywhere(text):
 
 
 def _reading(region, whole_window=False):
-    """The boxes of text in `region`, biggest first (see ScreenReader.read_biggest_first).
-    Whole-window reads share what they saw for a moment (see read_window_biggest_first)."""
+    """The text boxes in `region`, biggest first."""
     reader = shared_reader()
     read = reader.read_window_biggest_first if whole_window else reader.read_biggest_first
     return read(region.x, region.y, region.w, region.h)
 
 
 def _find_in(region, text, loose=False, whole_window=False):
-    """The Area `region` reads `text` in, or None. Stops reading at the first match.
-    `whole_window` says `region` is the Roblox window (see _reading)."""
+    """The Area `region` reads `text` in, or None. Stops at the first match."""
     boxes = []
-    with _read_lock:
+    with _turns():
         reading = _reading(region, whole_window)
         try:
             for box in reading:
+                _turns.give_way()
                 boxes.append(box)
                 matches = find_phrase(boxes, text, loose=loose)
                 if matches:
@@ -299,7 +353,7 @@ def read_readable(game, screen, area):
     if region is None:
         raise ValueError(f"{area!r} on screen {screen!r} has no area set "
                          f"for a {size_key(window)} window")
-    with _read_lock:
+    with _turns():
         boxes = shared_reader().read_area(region)
     boxes.sort(key=lambda box: box.x)
     return boxes

@@ -14,13 +14,15 @@ import macroapp.macro.player as player
 from fakes import MockController
 from macroapp.macro.command import CommandType, every_command
 from macroapp.macro.condition_registry import CONDITIONS
-from macroapp.macro.conditions import Condition
+from macroapp.macro.conditions import Condition, CutOff, _turns
 from macroapp.macro.player import TaskState
 from test_compiler import CompilerTest as _CompilerTest, cond, press, repeat_until, run, wait
 
 TOLERANCE = 0.15  # seconds
 
 flags = {}  # name -> whether it's met; a list gives its answers in turn, then False
+             # (an exception, in either, is raised)
+checks = []  # (name, background, cuttable) of each check, as the screen reads would see it
 
 
 class Flag(Condition):
@@ -32,11 +34,13 @@ class Flag(Condition):
         return cls(entry["flag"])
 
     def is_met(self, variables=None):
+        thread = _turns._thread
+        checks.append((self.name, getattr(thread, "background", False), getattr(thread, "cuttable", None)))
         value = flags.get(self.name, False)
+        if isinstance(value, list):
+            value = value.pop(0) if value else False
         if isinstance(value, Exception):
             raise value
-        if isinstance(value, list):
-            return value.pop(0) if value else False
         return value
 
     def __str__(self):
@@ -62,6 +66,7 @@ class EventsTest(_CompilerTest):
     def setUp(self):
         super().setUp()
         flags.clear()
+        checks.clear()
         for patcher in (mock.patch.dict(CONDITIONS, {"flag": Flag}),
                         mock.patch.object(player, "POLL_INTERVAL", 0.02),
                         mock.patch.object(player, "EVENT_REST", 0.05)):
@@ -170,6 +175,19 @@ class TestEvent(EventsTest):
                   {"type": "event", "condition": is_set, "do": [press("e"), {"type": "set", "name": "n", "value": 2}]})
         self.assertEqual(self.keys(), ["e"])
         self.assertEqual(self.task.variables, {"n": 2})
+
+    def test_checks_read_after_the_macro(self):
+        flags["a"] = [True]
+        self.play({"type": "wait_until", "max_duration": 1000, **flag("b")}, event("a", press("e")),
+                  event("b"))
+        seen = {(name, background) for name, background, _ in checks}
+        self.assertIn(("a", True), seen)   # an event check: after the macro's reads
+        self.assertIn(("b", False), seen)  # the macro's own wait until: first
+
+    def test_cut_off_check_goes_again_next_and_finishes(self):
+        flags.update(a=[CutOff(), True], b=False)
+        self.assertEqual(self.play(wait(300), press("z"), event("a", press("e")), event("b")), ["e", "z"])
+        self.assertEqual(checks[:2], [("a", True, True), ("a", True, False)])
 
     def test_failed_check_stops_the_macro_and_says_why(self):
         flags["a"] = ValueError("no area set")

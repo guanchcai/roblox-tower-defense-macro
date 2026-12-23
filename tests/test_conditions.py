@@ -10,6 +10,8 @@ data/memory/<game>.json is written to a temporary folder.
 import json
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -472,6 +474,72 @@ class TestButtonVisible(FindTextTest):
         macro = Macro()
         macro.load_commands("tower", None, "end")
         self.assertEqual(macro.commands[0].info.condition.game, "tower")
+
+
+class TestReadTurns(unittest.TestCase):
+    """The macro's screen reads go before event checks' (see conditions.background)."""
+
+    def setUp(self):
+        self.log = []
+
+    def event_read(self, cuttable, boxes=30):
+        """An event check reading `boxes` text boxes, one every 10 ms."""
+        def read():
+            with waitCondition.background(cuttable):
+                try:
+                    with waitCondition._turns():
+                        for box in range(boxes):
+                            self.reading.set()
+                            time.sleep(0.01)
+                            waitCondition._turns.give_way()
+                            self.log.append(box)
+                except waitCondition.CutOff:
+                    self.log.append("cut off")
+        self.reading = threading.Event()
+        thread = threading.Thread(target=read)
+        thread.start()
+        self.reading.wait(2)
+        return thread
+
+    def macro_read(self):
+        with waitCondition._turns():
+            self.log.append("macro")
+
+    def test_an_event_read_gives_way_between_boxes(self):
+        thread = self.event_read(cuttable=True)
+        self.macro_read()
+        thread.join()
+        self.assertEqual(self.log[-2:], ["cut off", "macro"])
+        self.assertLess(len(self.log), 6)  # it stopped at the next box, not at the end
+
+    def test_one_not_to_be_cut_off_finishes_first(self):
+        thread = self.event_read(cuttable=False)
+        self.macro_read()
+        thread.join()
+        self.assertEqual(self.log, [*range(30), "macro"])
+
+    def test_waiting_macro_reads_go_first(self):
+        first_done = threading.Event()
+        def macro_first():
+            with waitCondition._turns():
+                self.log.append("macro 1")
+                first_done.wait(2)
+        threads = [threading.Thread(target=macro_first)]
+        threads[0].start()
+        time.sleep(0.05)
+        def event_check():
+            with waitCondition.background(), waitCondition._turns():
+                self.log.append("event")
+        threads.append(threading.Thread(target=event_check))
+        threads[1].start()
+        time.sleep(0.05)  # the event check is waiting...
+        threads.append(threading.Thread(target=self.macro_read))
+        threads[2].start()
+        time.sleep(0.05)  # ...and so is the macro, which came after it
+        first_done.set()
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(self.log, ["macro 1", "macro", "event"])
 
 
 if __name__ == "__main__":

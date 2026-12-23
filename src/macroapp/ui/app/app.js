@@ -1,5 +1,6 @@
 // The app page: Roblox on the left (the Roblox window itself, kept over #spot
-// by ui/dock.py) and, by tab on the right, the game's macro files, the settings
+// by ui/dock.py) with what macros log under it, and, by tab on the right, the game's macro files (with a
+// preview of the chosen one, or its code if it's a Python macro), the settings
 // of the chosen macro, the settings of the primitive macros, and the block
 // editor (ui/editor/, in a frame). It plays the chosen macro. Everything goes
 // through the API in ui/editor_server.py.
@@ -15,6 +16,7 @@ let openFolder = null;  // the chosen folder, when Files has a folder chosen rat
 let tab = "files";
 let picking = null;   // given [x, y] by the next click on the picture of Roblox
 const PRIMITIVE_FOLDER = PRIMITIVE.slice(0, -1);  // can't be renamed or deleted
+const isScript = name => name.endsWith(".py");
 
 function show(text, isError = false) {
   $("status").textContent = text;
@@ -46,6 +48,7 @@ const element = (tag, properties = {}, ...children) => {
 // ------------------------------------------------ games, macros and tabs
 
 async function openGame(name) {
+  await saveScript();
   game = name;
   await reloadMacros();
 }
@@ -71,6 +74,7 @@ function select(macro, folder = null) {
   $("current").textContent = macro || "No macro chosen";
   $("play").disabled = !macro;
   drawColumns();
+  if (tab === "files") run(showPreview)();
   if (tab === "macroSettings") run(showSettings)(tab);
 }
 
@@ -81,6 +85,7 @@ async function openTab(name) {
   }
   for (const part of $("tabBody").children) part.hidden = part.id !== name;
   if (name === "editor") await openEditor();
+  else if (name === "files") await showPreview();
   else if (name.endsWith("Settings")) await showSettings(name);
 }
 
@@ -107,7 +112,8 @@ function drawColumns() {
                         ...(items.length ? items : [element("div", {className: "empty", textContent: "Empty"})]));
     box.onclick = event => { if (event.target === box) select(null, level || null); };  // a click off the items
     dropInto(box, level);
-    box.oncontextmenu = event => showMenu(event, [["New folder", () => newFolder(level)], ["New macro", () => newMacro(level)]]);
+    box.oncontextmenu = event => showMenu(event, [
+      ["New folder", () => newFolder(level)], ["New macro", () => newMacro(level)], ["New Python macro", () => newScript(level)]]);
     return box;
   };
   $("columns").replaceChildren(...levels.map(column));
@@ -121,7 +127,7 @@ function drawColumns() {
 function item(path, kind, state) {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const button = element("button", {className: `item ${kind} ${state}`, title: path},
-                         element("span", {textContent: `${kind === "folder" ? "📁" : "📄"} ${name}`}),
+                         element("span", {textContent: `${icon(kind, path)} ${name}`}),
                          element("span", {className: "arrow", textContent: kind === "folder" ? "›" : ""}));
   const locked = path === PRIMITIVE_FOLDER;
   const change = [["Rename", () => nameInPlace(path, kind), locked], ["Delete", () => remove(kind, path), locked]];
@@ -137,26 +143,36 @@ function item(path, kind, state) {
   if (kind === "folder") dropInto(button, path);
   if (kind === "folder") {
     button.onclick = () => select(null, path);
-    button.oncontextmenu = event => showMenu(event, [
-      ["New folder in it", () => newFolder(path)], ["New macro in it", () => newMacro(path)], ...change]);
+    button.oncontextmenu = event => showMenu(event, [["New folder in it", () => newFolder(path)],
+      ["New macro in it", () => newMacro(path)], ["New Python macro in it", () => newScript(path)], ...change]);
   } else {
     button.onclick = () => select(path);
-    button.ondblclick = run(async () => { select(path); await openTab("editor"); });
-    button.oncontextmenu = event => showMenu(event, [
-      ["Edit", async () => { select(path); await openTab("editor"); }], ...change]);
+    button.ondblclick = run(() => edit(path));
+    button.oncontextmenu = event => showMenu(event, [["Edit", () => edit(path)], ...change]);
   }
   return button;
 }
 
-// The first free base_n in `where`
-function freeName(base, where) {
-  const taken = new Set([...folders, ...macros]);
-  let n = 1;
-  while (taken.has(inside(where, `${base}_${n}`))) n++;
-  return inside(where, `${base}_${n}`);
+const icon = (kind, path) => (kind === "folder" ? "📁" : isScript(path) ? "🐍" : "📄");
+
+// A Python macro is edited in Files, the others in the editor
+async function edit(path) {
+  select(path);
+  if (!isScript(path)) return openTab("editor");
+  await openTab("files");
+  code.focus();
 }
 
-// Enter or clicking off renames, Esc doesn't. If `path` isn't shown, a pop-up asks
+// The first free base_n in `where`
+function freeName(base, where, suffix = "") {
+  const taken = new Set([...folders, ...macros]);
+  let n = 1;
+  while (taken.has(inside(where, `${base}_${n}${suffix}`))) n++;
+  return inside(where, `${base}_${n}${suffix}`);
+}
+
+// Enter or clicking off renames, Esc doesn't. If `path` isn't shown, a pop-up asks.
+// A Python macro's ".py" isn't selected, and is put back if it's taken off
 function nameInPlace(path, kind) {
   const button = [...document.querySelectorAll("#columns .item")].find(item => item.title === path);
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -166,8 +182,9 @@ function nameInPlace(path, kind) {
   button.closest(".column").classList.add("renaming");
   const box = element("input", {className: "naming", value: name, spellcheck: false});
   button.replaceWith(element("div", {className: `item ${kind} on`},
-                             element("span", {textContent: kind === "folder" ? "📁" : "📄"}), box));
-  box.select();
+                             element("span", {textContent: icon(kind, path)}), box));
+  box.focus();
+  box.setSelectionRange(0, isScript(path) ? name.length - 3 : name.length);
   let done = false;
   const finish = run(async keep => {
     if (done) return;
@@ -191,17 +208,20 @@ const renamedIn = (path, from, to) => (isIn(path, from) ? to + path.slice(from.l
 
 // Also moves, if `to` is in another folder. Asks first if other macros run it
 async function rename(kind, from, to) {
+  await saveScript();
   const users = await runBy(kind === "folder" ? `${from}/` : from);
   if (users && !await dialog.confirm(`Rename ${from} to ${to}?${users}`, "Rename")) return;
   const info = await api(kind === "folder" ? "/api/rename_folder" : "/api/rename", {game, name: from}, {to});
   current = renamedIn(current, from, to);
   openFolder = renamedIn(openFolder, from, to);
+  if (script) script.name = renamedIn(script.name, from, to);
   setInfo(info);
   show(`Renamed it to ${to}`);
 }
 
 async function renameTo(kind, path, name) {
   name = name.trim();
+  if (isScript(path) && name && !isScript(name)) name += ".py";
   if (!name || name === path.slice(path.lastIndexOf("/") + 1)) return;
   if (name.includes("/")) throw new Error(`A name can't have "/" in it: to move it, drag it to another folder`);
   await rename(kind, path, inside(parentOf(path), name));
@@ -227,6 +247,21 @@ async function newFolder(where = here()) {
 async function newMacro(where = here()) {
   const path = freeName("macro", where);
   await api("/api/macro", {game, name: path}, []);
+  await reloadMacros();
+  nameInPlace(path, "macro");
+}
+
+const SCRIPT_START = `from macroapp.script import click, press, wait, read_text, read_number, find_button, log
+
+
+def main():
+    log("started")
+    wait(1000)
+`;
+
+async function newScript(where = here()) {
+  const path = freeName("script", where, ".py");
+  await api("/api/script", {game, name: path}, {text: SCRIPT_START});
   await reloadMacros();
   nameInPlace(path, "macro");
 }
@@ -257,6 +292,7 @@ async function remove(kind, path) {
   const what = kind === "folder" ? `the folder ${path}${count ? ` and the ${count} macro(s) in it` : ""}` : path;
   if (!await dialog.confirm(`Delete ${what}? It goes to data/trash/${game}/, in case you want it back.` +
                             await runBy(kind === "folder" ? `${path}/` : path), "Delete")) return;
+  if (script && isIn(script.name, path)) script = null;  // not saved again
   const info = await api(kind === "folder" ? "/api/delete_folder" : "/api/delete", {game, name: path}, {});
   if (isIn(current, path) || isIn(openFolder, path)) {
     current = null;
@@ -289,6 +325,83 @@ function dropInto(target, folder) {
     dragging = null;
     await rename(kind, path, inside(folder, path.slice(path.lastIndexOf("/") + 1)));
   });
+}
+
+// ------------------------------------------------ preview
+
+let previewing = 0;  // so only the last chosen macro is shown
+let previewLoaded = null;
+
+async function showPreview() {
+  const turn = ++previewing;
+  const kind = !current ? null : isScript(current) ? "code" : "blocksPreview";
+  for (const part of $("preview").children) part.hidden = part.id !== (kind || "nothing");
+  if (kind === "code") await openScript(turn);
+  else if (kind) {
+    const frame = $("blocksPreview");
+    if (!previewLoaded) {
+      previewLoaded = new Promise(done => frame.addEventListener("load", done, {once: true}));
+      frame.src = "/editor/preview.html";
+    }
+    await previewLoaded;
+    if (turn === previewing) await frame.contentWindow.showMacro(game, current);
+  }
+}
+
+// ------------------------------------------------ Python macros
+
+const API_NAMES = [
+  ["wait(ms)", "time paused doesn't count"], ["move(x, y)", "the mouse, in Roblox's pixels"],
+  ["click(x, y, hold=)", "in Roblox's pixels"], ["press(key, hold=)", '"e", "space", "f2"...'],
+  ["type_text(text, hold=, gap=)", "capitals with shift"], ["read_text(screen, area)", 'a reading area: "" if empty'],
+  ["read_number(screen, area)", "or None"], ["find_text(text)", "(x, y) anywhere, or None"],
+  ["find_button(screen, button)", "(x, y), or None"], ["window_size()", "(width, height), or None"],
+  ["log(*values)", "to the log under Roblox, as print() does"],
+];
+let code = null;     // the Ace editor
+let script = null;   // {game, name} of the Python macro it shows
+let unsaved = false, saveTimer = null;
+const SAVE_AFTER = 800;  // ms without typing
+
+function makeCodeEditor() {
+  if (!window.ace) throw new Error("The code editor couldn't load: is the internet on?");
+  code = ace.edit("code", {
+    mode: "ace/mode/python", fontSize: 14, tabSize: 4, useSoftTabs: true, showPrintMargin: false,
+    enableBasicAutocompletion: true, enableLiveAutocompletion: true,
+  });
+  ace.require("ace/ext/language_tools").addCompleter({
+    getCompletions: (editor, session, at, prefix, answer) => answer(null, API_NAMES.map(([caption, meta]) => ({
+      caption, value: caption.slice(0, caption.indexOf("(")), meta, score: 1000}))),
+  });
+  code.commands.addCommand({name: "save", bindKey: {win: "Ctrl-S", mac: "Command-S"}, exec: run(saveScript)});
+  code.on("change", () => {
+    unsaved = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(run(saveScript), SAVE_AFTER);
+  });
+}
+
+async function openScript(turn) {
+  if (!code) makeCodeEditor();
+  code.resize();  // it may have been hidden
+  if (script && script.game === game && script.name === current) return;
+  await saveScript();
+  const {text} = await api("/api/script", {game, name: current});
+  if (turn !== previewing) return;
+  script = {game, name: current};
+  code.setSession(ace.createEditSession(text, "ace/mode/python"));  // its own undo
+  code.session.setOptions({tabSize: 4, useSoftTabs: true});
+  unsaved = false;
+}
+
+async function saveScript() {
+  clearTimeout(saveTimer);
+  if (!script || !unsaved) return;
+  unsaved = false;
+  const {error} = await api("/api/script", script, {text: code.getValue()});
+  code.session.setAnnotations(error ? [{row: error.line - 1, column: 0, text: error.message, type: "error"}] : []);
+  if (error) show(`Saved, but it won't run: line ${error.line}: ${error.message}`, true);
+  else show(`Saved ${script.name}`);
 }
 
 // ------------------------------------------------ right-click menu
@@ -393,11 +506,11 @@ async function showSettings(which) {
 // ------------------------------------------------ editor
 
 async function openEditor() {
-  const frame = $("editor");
+  const frame = $("editor"), macro = current && !isScript(current) ? current : null;
   if (!frame.src) {
-    frame.src = `/editor/?${new URLSearchParams(current ? {game, macro: current} : {game})}`;
+    frame.src = `/editor/?${new URLSearchParams(macro ? {game, macro} : {game})}`;
   } else if (frame.contentWindow.openFromApp) {
-    await frame.contentWindow.openFromApp(game, current);
+    await frame.contentWindow.openFromApp(game, macro);
   }
 }
 
@@ -416,6 +529,7 @@ const editorHasChanges = () => {
 // ------------------------------------------------ playing
 
 async function play() {
+  await saveScript();
   if (editorHasChanges() &&
       !await dialog.confirm(`${current} has unsaved changes in the editor. Play the saved version?`, "Play")) return;
   show(`Starting ${current}...`);
@@ -443,11 +557,43 @@ async function showStatus() {
 async function statusLoop() {
   try {
     await showStatus();
+    await showLog();
   } catch {
     $("playState").textContent = "The app isn't running";
   }
   setTimeout(statusLoop, STATUS_EVERY);
 }
+
+// ------------------------------------------------ log
+
+let logAfter = 0;    // id of the last line shown
+let logFollows = true;  // new lines scroll into view, unless it's scrolled up to read
+let logScrolledTo = null;  // where logToEnd put it
+const LOG_KEEP = 500;
+
+async function showLog() {
+  const lines = await api("/api/log", {after: logAfter});
+  if (!lines.length) return;
+  logAfter = lines.at(-1).id;
+  const box = $("log");
+  box.append(...lines.map(line => element("div", {},
+    element("span", {className: "time", textContent: line.time}), " ",
+    element("span", {className: "file", textContent: line.file}), " ", line.message)));
+  while (box.childElementCount > LOG_KEEP) box.firstElementChild.remove();
+  if (logFollows) logToEnd();
+}
+
+function logToEnd() {
+  $("log").scrollTop = $("log").scrollHeight;
+  logScrolledTo = $("log").scrollTop;
+}
+
+// Its scroll event comes a frame late, when the box may have changed size: not the user scrolling up
+$("log").addEventListener("scroll", () => {
+  const box = $("log");
+  if (box.scrollTop !== logScrolledTo) logFollows = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+});
+new ResizeObserver(() => { if (logFollows) logToEnd(); }).observe($("log"));
 
 // ------------------------------------------------ Roblox, in the app
 
@@ -547,10 +693,12 @@ $("game").addEventListener("change", run(async () => {
 $("newGame").addEventListener("click", run(newGame));
 $("newFolder").addEventListener("click", run(() => newFolder()));  // not newFolder(event)
 $("newMacro").addEventListener("click", run(() => newMacro()));
-$("edit").addEventListener("click", run(() => openTab("editor")));
+$("newScript").addEventListener("click", run(() => newScript()));
+$("edit").addEventListener("click", run(() => edit(current)));
 $("rename").addEventListener("click", run(renameChosen));
 $("delete").addEventListener("click", run(deleteChosen));
 $("play").addEventListener("click", run(play));
+$("logClear").addEventListener("click", () => $("log").replaceChildren());
 $("pause").addEventListener("click", run(async () => { await api("/api/pause", {}, {}); await showStatus(); }));
 $("stop").addEventListener("click", run(async () => { await api("/api/stop", {}, {}); await showStatus(); }));
 

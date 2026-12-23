@@ -10,11 +10,13 @@ real input is sent.
 """
 import json
 import tempfile
+from collections import deque
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import macroapp.log as log
 import macroapp.macro.compiler as compiler
 import macroapp.macro.loader as macroModule
 from fakes import MockController
@@ -325,6 +327,15 @@ class TestPlay(CompilerTest):
     def test_forever_until_its_macro_stops(self):
         self.write("loop", [forever([press("a"), if_(cond(False, False, True), [{"type": "stop"}])])])
         self.assertEqual(self.play([run("loop"), press("z")]), ["a", "a", "a", "z"])
+
+    def test_log_says_which_file(self):
+        self.write("sub", [{"type": "set", "name": "coins", "value": 5.0},
+                           {"type": "log", "message": {"reporter": "var", "name": "coins"}}])
+        with mock.patch.object(log, "_lines", deque()):
+            self.play([{"type": "log", "message": "hi"}, run("sub"), {"type": "log", "message": [3, 4]}])
+            self.assertEqual([(line["file"], line["message"]) for line in log.since(0)],
+                             [("main", "hi"), ("sub", "5"), ("main", "(3, 4)")])
+        self.assertIn('"log" needs "message"', self.load_error([{"type": "log"}]))
 
     def test_repeat_until_already_met_never_runs(self):
         self.assertEqual(self.play([repeat_until(cond(True), [press("a")]), press("z")]), ["z"])

@@ -44,6 +44,7 @@
      fields: {VAR: "name", X: "default.0", Y: "default.1"}},
     {block: "m_stop", fixed: {type: "stop"}},
     {block: "m_run", fixed: {type: "run"}, fields: {MACRO: "macro"}},
+    {block: "m_log", fixed: {type: "log"}, values: {MESSAGE: ["message", "m_textval"]}},
     {block: "m_use_events", fixed: {type: "use_events"}, fields: {MACRO: "macro"}},
     {block: "m_if", fixed: {type: "if"}, when: e => !e.else || !e.else.length,
      conds: {COND: "condition"}, stmts: {THEN: "then"}},

@@ -3,7 +3,8 @@ from enum import Enum
 from macroapp.input.controller import is_valid_key
 from macroapp.macro.condition_registry import condition_from_entry
 from macroapp.macro.conditions import Condition, FindText
-from macroapp.macro.reporter import MTypes, Reporter, reporter_from_entry, variable_name
+from macroapp.log import shown
+from macroapp.macro.reporter import Constant, MTypes, Reporter, reporter_from_entry, variable_name
 
 class InputType(Enum):
     KEY = 0
@@ -25,6 +26,7 @@ class CommandType(Enum):
     MACRO = 8
     STOP = 9
     EVENT = 10
+    LOG = 11
 
 class CommandInfo:
     pass
@@ -102,6 +104,14 @@ class MacroBody(CommandInfo):
 @dataclass(frozen=True)
 class StopMacro(CommandInfo):
     """Leaves the macro file it's in: what ran that file carries on."""
+
+@dataclass(frozen=True)
+class LogLine(CommandInfo):
+    """A line for the app's log (macroapp/log.py), from macro `file`: `text`,
+    or what variable `var` holds."""
+    file: str
+    text: str | None = None
+    var: str | None = None
 
 @dataclass(frozen=True)
 class Command:
@@ -253,9 +263,22 @@ def commands_from_dict(entry, game=None):
     return [Command.from_dict(part) for part in (down, hold, up)]
 
 
-# The variables click's "at" and type's "text" store their value in
+# The variables click's "at", type's "text" and log's "message" store their value in
 CLICK_VAR = "click position"
 TYPE_VAR = "text to type"
+LOG_VAR = "log message"
+
+
+def log_commands(entry, game, file):
+    """{"type": "log", "message": "text" or R}, from macro `file`. A reporter
+    is worked out first, like type's."""
+    if "message" not in entry:
+        raise ValueError('"log" needs "message": what to write')
+    reporter = reporter_from_entry(entry["message"], game, tuple(MTypes))
+    if isinstance(reporter, Constant):
+        return [Command(CommandType.LOG, LogLine(file, text=shown(reporter.value)))]
+    return [Command(CommandType.SET, SetVar(LOG_VAR, reporter, _wait_duration(entry))),
+            Command(CommandType.LOG, LogLine(file, var=LOG_VAR))]
 
 
 def _click_at(entry, game, hold):

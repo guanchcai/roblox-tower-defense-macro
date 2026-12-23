@@ -192,6 +192,8 @@
       statement("m_stop", CONTROL, "stop this macro", [], {nextStatement: undefined,  // nothing after it plays
                 tooltip: "Ends this macro. If another macro ran it, that one carries on"}),
       statement("m_run", CONTROL, "run macro %1", [macro]),
+      statement("m_log", CONTROL, "log %1", [slot("MESSAGE", ["Text", "Number", "Position"])],
+                {tooltip: "Writes it in the log under Roblox, with the time and this macro's name"}),
       statement("m_use_events", EVENT, "use events from %1", [macro], {
         tooltip: 'Put it under "when macro plays": the "when" blocks of that macro happen in this one ' +
                  "too, as if they were written here. That macro should have nothing else"}),
@@ -332,6 +334,26 @@
 
   // Redraws button and readable names when blocks move in or out of a
   // screen block, or a screen block's screen changes
+  // Puts the event stacks, then the notes, in a column to the right of the
+  // macro: files don't keep where blocks are
+  async function layOutEvents(workspace) {
+    await Blockly.renderManagement.finishQueuedRenders();  // sizes are known once drawn
+    const blocks = workspace.getTopBlocks();
+    const main = blocks.find(block => block.type === "m_start").getBoundingRectangle();
+    const notes = workspace.getTopComments().sort((a, b) => a.getRelativeToSurfaceXY().y - b.getRelativeToSurfaceXY().y);
+    let y = main.top;
+    Blockly.Events.disable();  // not an edit
+    try {
+      for (const item of [...blocks.filter(b => b.type === "m_event"), ...notes]) {
+        const box = item.getBoundingRectangle();
+        item.moveBy(main.right + 60 - box.left, y - box.top);
+        y += box.getHeight() + 40;
+      }
+    } finally {
+      Blockly.Events.enable();
+    }
+  }
+
   function relabelOnMove(workspace) {
     workspace.addChangeListener(event => {
       const moved = event.type === Blockly.Events.BLOCK_MOVE;
@@ -383,6 +405,7 @@
         block("m_forever"),
         block("m_run"),
         block("m_stop"),
+        block("m_log", {MESSAGE: shadow("m_textval", {TEXT: "hello"})}),
       ]),
       category("Conditions", CONDITION, [
         block("m_text_visible", {TEXT: shadow("m_textval", {TEXT: "Victory"})}),
@@ -411,5 +434,5 @@
     ],
   };
 
-  Object.assign(exports, {defineMacroBlocks, relabelOnMove, TOOLBOX, SETTING_KINDS});
+  Object.assign(exports, {defineMacroBlocks, relabelOnMove, layOutEvents, TOOLBOX, SETTING_KINDS});
 })(typeof module !== "undefined" ? module.exports : window);

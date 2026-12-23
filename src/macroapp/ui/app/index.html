@@ -27,6 +27,14 @@
     #viewBar { display: flex; gap: 8px; align-items: center; padding: 6px 8px; color: #ddd; background: #2d3237;
                width: 0; min-width: 100%; box-sizing: border-box; }  /* as wide as #spot, never wider */
     #viewBar .warning { color: #ffb74d; }
+    #logBox { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 0; min-width: 100%; color: #ddd; }
+    #logBar { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px;
+              border-top: 1px solid #555; color: #aaa; }
+    #logBar button { font-size: 12px; }
+    #log { flex: 1; min-height: 0; overflow: auto; padding: 2px 8px 6px; font: 12px Consolas, monospace;
+           white-space: pre-wrap; overflow-wrap: anywhere; }
+    #log .time { color: #8b949e; }
+    #log .file { color: #79c0ff; }
     #panel { flex: 1; min-width: 0; display: flex; flex-direction: column; }  /* the tabs over what they show */
     #tabBody { flex: 1; min-height: 0; overflow: auto; }
     #tabBody > [hidden] { display: none !important; }
@@ -34,9 +42,15 @@
     .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
     .note { color: #555; margin-bottom: 10px; white-space: pre-wrap; }
     #files { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
-    #files .row button:nth-child(3) { margin-right: auto; }
-    #columns { flex: 1; min-height: 0; display: flex; overflow-x: auto; border: 1px solid #ccc; border-radius: 6px; }
-    .column { flex: none; width: 210px; overflow-y: auto; padding: 4px; border-right: 1px solid #ddd; box-sizing: border-box;
+    #files .row { flex-wrap: wrap; }
+    #files .row button:nth-child(4) { margin-right: auto; }
+    #browse { flex: 1; min-height: 0; display: flex; gap: 8px; }
+    #columns { flex: 0 1 auto; min-width: 210px; display: flex; overflow-x: auto; border: 1px solid #ccc; border-radius: 6px; }
+    #preview { flex: 1; min-width: 200px; position: relative; border: 1px solid #ccc; border-radius: 6px; overflow: hidden; }
+    #preview > * { position: absolute; inset: 0; width: 100%; height: 100%; border: none; box-sizing: border-box; }
+    #preview > [hidden] { display: none; }
+    #nothing { display: grid; place-items: center; color: #999; }
+    .column { flex: none; width: 210px; overflow-y: auto; padding: 4px; box-sizing: border-box;
               position: relative; background: white; }
     /* opening a folder folds the column it's in to a strip: the new one covers the rest */
     .column + .column { margin-left: -130px; box-shadow: -4px 0 10px rgba(0, 0, 0, 0.18); }
@@ -80,6 +94,10 @@
       <div id="spot"><div id="viewNote">Looking for Roblox...</div>
         <img id="still" alt="A picture of Roblox" hidden draggable="false"></div>
       <div id="viewBar"><span id="size"></span></div>
+      <div id="logBox">
+        <div id="logBar"><span>Log</span><button id="logClear">Clear</button></div>
+        <div id="log"></div>
+      </div>
     </section>
     <section id="panel">
       <nav id="tabs">
@@ -95,14 +113,22 @@
             <button id="newGame">New game</button>
             <button id="newFolder">New folder</button>
             <button id="newMacro">New macro</button>
+            <button id="newScript">New Python macro</button>
             <button id="edit">Edit</button>
             <button id="rename">Rename</button>
             <button id="delete">Delete</button>
           </div>
-          <div class="note">Click a folder to open it, a macro to choose it, and double-click a macro to edit it.
-Right-click for more, and drag macros and folders to move them.
-New folders and macros go in the open folder. The macros in "primitive" have their settings in Global settings.</div>
-          <div id="columns"></div>
+          <div class="note">Click a folder to open it, a macro to choose it and see it on the right, and double-click a macro to edit it.
+Right-click for more, and drag macros and folders to move them. New ones go in the open folder.
+A Python macro 🐍 is edited on the right: it runs main(), and imports what it needs from macroapp.script. The macros in "primitive" have their settings in Global settings.</div>
+          <div id="browse">
+            <div id="columns"></div>
+            <div id="preview">
+              <div id="nothing">Choose a macro to see it here</div>
+              <iframe id="blocksPreview" title="The macro's blocks" hidden></iframe>
+              <div id="code" hidden></div>
+            </div>
+          </div>
         </div>
         <div id="macroSettings" class="tab" hidden>
           <div class="row"><b class="title"></b><button class="save">Save settings</button></div>
@@ -118,6 +144,8 @@ New folders and macros go in the open folder. The macros in "primitive" have the
       </div>
     </section>
   </main>
+  <script src="https://cdn.jsdelivr.net/npm/ace-builds@1.45.2/src-min-noconflict/ace.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/ace-builds@1.45.2/src-min-noconflict/ext-language_tools.js"></script>
   <script src="editor/dialog.js"></script>
   <script src="app.js"></script>
 </body>

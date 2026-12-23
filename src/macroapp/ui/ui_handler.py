@@ -11,6 +11,8 @@ import time
 
 from macroapp.macro.loader import Macro
 from macroapp.macro.player import TaskState
+from macroapp.paths import MACROS_DIR
+from macroapp.script import ScriptRun
 
 HOTKEYS = {"<f2>": "stop", "<f4>": "pause"}
 
@@ -19,7 +21,8 @@ class UIHandler:
     """Handles the main communication between front end and back end"""
     def __init__(self):
         self.macro = Macro()
-        self.task = None     # the macro playing, or the last one played
+        self.task = None     # the macro playing, or the last one played (a ScriptRun for a .py)
+        self.controls = None # what pauses and stops it: the player, or the ScriptRun
         self.playing = None  # {"game", "name"} of that macro
         self.started = 0.0
         self.ended = None    # when it was seen to be done
@@ -34,15 +37,23 @@ class UIHandler:
         with self._lock:
             if self._is_playing():
                 raise ValueError(f"{self.playing['name']} is playing: stop it first (F2)")
-            self.macro.load_commands(game, None, name)  # the first load starts the OCR: a few seconds
-            problem = self.macro.fit_roblox()
-            if problem:
-                raise ValueError(problem)
-            if not focus_roblox():
-                raise ValueError("couldn't bring Roblox to the front")
-            task = self.macro.play_macro()
-            if task is None:
-                raise ValueError(f"{name} has nothing to play")
+            if name.endswith(".py"):
+                task = ScriptRun(MACROS_DIR / game / name, game, name)
+                if not focus_roblox():
+                    raise ValueError("couldn't bring Roblox to the front")
+                task.start()
+                self.controls = task
+            else:
+                self.macro.load_commands(game, None, name)  # the first load starts the OCR: a few seconds
+                problem = self.macro.fit_roblox()
+                if problem:
+                    raise ValueError(problem)
+                if not focus_roblox():
+                    raise ValueError("couldn't bring Roblox to the front")
+                task = self.macro.play_macro()
+                if task is None:
+                    raise ValueError(f"{name} has nothing to play")
+                self.controls = self.macro.player
             self.task, self.playing = task, {"game": game, "name": name}
             self.started, self.ended, self.stopped = time.monotonic(), None, False
             self._listen()
@@ -54,16 +65,16 @@ class UIHandler:
             if not self._is_playing():
                 return self.status()
             if self.task.state == TaskState.PAUSED:
-                self.macro.player.resume()
+                self.controls.resume()
             else:
-                self.macro.player.pause()
+                self.controls.pause()
         return self.status()
 
     def stop(self):
         with self._lock:
             if self._is_playing():
                 self.stopped = True
-                self.macro.player.stop()
+                self.controls.stop()
         return self.status()
 
     def status(self):

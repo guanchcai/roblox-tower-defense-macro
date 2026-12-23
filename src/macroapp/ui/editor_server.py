@@ -16,6 +16,9 @@ straight away instead of when the macro plays:
     GET  /api/game?game=G              {"macros": [names], "folders": ["summer", "summer/shared"],
                                         "buttons": [[screen, name]], "readables": [[screen, name]]}
     GET  /api/macro?game=G&name=N      the file's list of entries
+    GET  /api/script?game=G&name=N.py  {"text"}: a Python macro (see macroapp/script.py)
+    POST /api/script?game=G&name=N.py  body: {"text"}. Saves it, then answers {"error": null,
+                                       or a syntax error: {"line", "message"}}
     POST /api/macro?game=G&name=N      body: the entries. Saves them, then answers
                                        {"error": null or what's wrong, "commands": n}.
                                        One with positions is saved with the size it's made
@@ -33,6 +36,7 @@ straight away instead of when the macro plays:
     POST /api/delete_folder?game=G&name=F   moves it to the trash; answers like /api/game
 
 The "primitive" folder is in every game, and can't be renamed or deleted.
+Python macros are named with their ".py", block macros without ".json".
 
 and to change what the game's memory (data/memory/<game>.json) knows:
 
@@ -73,6 +77,8 @@ and playing them (see ui_handler.py):
     POST /api/pause                    pauses or resumes it
     POST /api/stop
     GET  /api/status                   {"game", "name", "state", "seconds", "error"}
+    GET  /api/log?after=ID             [{"id", "time", "file", "message"}]: what macros
+                                       logged after line ID (see macroapp/log.py)
 
 It only answers this computer, and only to its own pages (see _allowed).
 """
@@ -86,6 +92,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from macroapp import log
 from macroapp.game_profile import GameProfile
 from macroapp.macro.command import every_command
 from macroapp.macro.compiler import compile_file, find_macro, has_positions, made_at
@@ -124,16 +131,24 @@ def new_game(body):
     return games()
 
 
+def is_script(name):
+    return name.endswith(".py")
+
+
 def macro_names(game):
-    """The game's macros, as paths from its folder: "lobby", "summer/main"."""
+    """The game's macros, as paths from its folder: "lobby", "summer/main", "tools/farm.py"."""
     folder = _game_folder(game)
-    return sorted(path.relative_to(folder).with_suffix("").as_posix() for path in folder.rglob("*.json"))
+    blocks = [path.relative_to(folder).with_suffix("").as_posix() for path in folder.rglob("*.json")]
+    scripts = [path.relative_to(folder).as_posix() for path in folder.rglob("*.py")
+               if "__pycache__" not in path.parts]
+    return sorted(blocks + scripts)
 
 
 def folder_names(game):
     """The game's folders, empty ones too: "primitive", "summer", "summer/shared"."""
     folder = _game_folder(game)
-    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_dir())
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*")
+                  if path.is_dir() and "__pycache__" not in path.parts)
 
 
 def game_info(game):
@@ -150,18 +165,51 @@ def game_info(game):
 
 def _macro_path(game, name):
     folder = _game_folder(game).resolve()
-    path = (folder / f"{name}.json").resolve()
+    path = (folder / (name if is_script(name) else f"{name}.json")).resolve()
     if not name or not path.is_relative_to(folder):
         raise LookupError(f"{name!r} isn't a macro name")
     return path
 
 
+def _blocks_path(game, name):
+    if is_script(name):
+        raise ValueError(f"{name} is a Python macro, not blocks")
+    return _macro_path(game, name)
+
+
 def load_macro(game, name):
-    path = _macro_path(game, name)
+    path = _blocks_path(game, name)
     if not path.is_file():
         raise LookupError(f"no macro called {name!r} in {game}")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_script(game, name):
+    path = _script_path(game, name)
+    if not path.is_file():
+        raise LookupError(f"no macro called {name!r} in {game}")
+    return {"text": path.read_text(encoding="utf-8")}
+
+
+def save_script(game, name, body):
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        raise ValueError('send {"text": the script}')
+    path = _script_path(game, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="")
+    try:
+        compile(text, name, "exec")
+    except SyntaxError as error:
+        return {"error": {"line": error.lineno, "message": error.msg}}
+    return {"error": None}
+
+
+def _script_path(game, name):
+    if not is_script(name):
+        raise LookupError(f"{name!r} isn't a Python macro: its name ends in .py")
+    return _macro_path(game, name)
 
 
 def save_macro(game, name, entries):
@@ -170,7 +218,7 @@ def save_macro(game, name, entries):
     says, or had, or Roblox's now. One without is made at any size."""
     if not isinstance(entries, list):
         raise ValueError("a macro should be a list of commands")
-    path = _macro_path(game, name)
+    path = _blocks_path(game, name)
     is_size = lambda entry: isinstance(entry, dict) and entry.get("type") == "made_at"
     sizes = [entry.get("size") for entry in entries if is_size(entry)]
     entries = [entry for entry in entries if not is_size(entry)]
@@ -198,6 +246,8 @@ def save_macro(game, name, entries):
 def macro_size(game, name):
     """The window size the macro and what it runs are made at, or None for any."""
     _game_folder(game)
+    if is_script(name):
+        return {"size": None}
     return {"size": made_at(MACROS_DIR / game, name)}
 
 
@@ -205,7 +255,7 @@ def users(game, name):
     """The macros that run `name` or use its events. For a folder ("summer/"):
     the macros outside it that run ones in it."""
     folder = _game_folder(game)
-    names = macro_names(game)
+    names = [macro for macro in macro_names(game) if not is_script(macro)]  # scripts run no macros
     targets = {macro for macro in names if macro.startswith(name)} if name.endswith("/") else {name}
 
     def names_it(macro, value):
@@ -245,6 +295,8 @@ def _to_trash(game, path, name, suffix=""):
 
 def rename_macro(game, name, body):
     to = _new_name(body)
+    if is_script(name) != is_script(to):
+        raise ValueError("a Python macro's name ends in .py, a block macro's doesn't")
     old, new = _macro_path(game, name), _macro_path(game, to)
     if not old.is_file():
         raise LookupError(f"no macro called {name!r} in {game}")
@@ -260,7 +312,7 @@ def delete_macro(game, name):
     path = _macro_path(game, name)
     if not path.is_file():
         raise LookupError(f"no macro called {name!r} in {game}")
-    _to_trash(game, path, name, ".json")
+    _to_trash(game, path, name.removesuffix(".py"), ".py" if is_script(name) else ".json")
     return game_info(game)
 
 
@@ -327,6 +379,8 @@ def _move_picked(game, renamed):
 def settings(game, name):
     """The settings in a macro and in those it runs, in the order they play."""
     folder = _game_folder(game)
+    if is_script(name):
+        return []
     picked = load_picked(game)
     found, opened = {}, set()
 
@@ -576,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
                 return game_info(query["game"])
             case "/api/macro":
                 return load_macro(query["game"], query["name"])
+            case "/api/script":
+                return load_script(query["game"], query["name"])
             case "/api/capture":
                 return capture()
             case "/api/window":
@@ -592,6 +648,8 @@ class Handler(BaseHTTPRequestHandler):
                 return global_settings(query["game"])
             case "/api/status":
                 return play_status()
+            case "/api/log":
+                return log.since(int(query.get("after", 0)))
         folder, _, name = path.lstrip("/").rpartition("/")  # "editor/convert.js"
         page = PAGES.get(folder)
         file = page / (name or "index.html") if page else None
@@ -607,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
         match path:
             case "/api/macro":
                 return save_macro(query["game"], query["name"], body)
+            case "/api/script":
+                return save_script(query["game"], query["name"], body)
             case "/api/button":
                 return add_button(query["game"], body)
             case "/api/readable":

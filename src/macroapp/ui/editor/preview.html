@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Macro preview</title>
+  <script src="https://unpkg.com/blockly@12.5.1/blockly.min.js"></script>
+  <script src="convert.js"></script>
+  <script src="blocks.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+    #blocks { position: absolute; inset: 0; }
+    #note { position: absolute; top: 8px; left: 10px; color: #555; z-index: 10; }
+    #note.error { color: #b00020; }
+  </style>
+</head>
+<body>
+  <div id="blocks"></div>
+  <div id="note"></div>
+  <script src="preview.js"></script>
+</body>
+</html>

@@ -13,11 +13,13 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from collections import deque
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 import macroapp.game_profile as gameProfile
+import macroapp.log as log
 import macroapp.paths as paths
 import macroapp.ui.editor_server as server
 from macroapp.game_profile import GameProfile
@@ -125,6 +127,47 @@ class TestFiles(EditorTest):
             "]",
         ]))
         self.assertEqual(server.format_json([], expand=True), "[]")
+
+
+class TestScripts(EditorTest):
+    def setUp(self):
+        super().setUp()
+        self.write("main", [{"type": "tap", "key": "e"}])
+        self.assertEqual(server.save_script("tower", "tools/farm.py", {"text": "def main():\n    pass\n"}),
+                         {"error": None})
+
+    def test_listed_with_their_py(self):
+        (self.macros / "tower" / "tools" / "__pycache__").mkdir()
+        (self.macros / "tower" / "tools" / "__pycache__" / "x.py").write_text("")
+        info = server.game_info("tower")
+        self.assertEqual(info["macros"], ["main", "tools/farm.py"])
+        self.assertEqual(info["folders"], ["primitive", "tools"])
+
+    def test_save_says_where_the_syntax_is_wrong(self):
+        result = server.save_script("tower", "tools/farm.py", {"text": "def main(:\n    pass\n"})
+        self.assertEqual(result["error"]["line"], 1)
+        self.assertEqual(server.load_script("tower", "tools/farm.py"), {"text": "def main(:\n    pass\n"})  # saved anyway
+
+    def test_not_blocks(self):
+        with self.assertRaisesRegex(ValueError, "Python macro"):
+            server.load_macro("tower", "tools/farm.py")
+        with self.assertRaisesRegex(LookupError, "isn't a Python macro"):
+            server.load_script("tower", "main")
+        self.assertEqual(server.settings("tower", "tools/farm.py"), [])
+        self.assertEqual(server.macro_size("tower", "tools/farm.py"), {"size": None})
+        self.assertEqual(server.users("tower", "main"), [])
+
+    def test_rename_keeps_the_kind(self):
+        self.assertIn("farm2.py", server.rename_macro("tower", "tools/farm.py", {"to": "farm2.py"})["macros"])
+        with self.assertRaisesRegex(ValueError, "ends in .py"):
+            server.rename_macro("tower", "farm2.py", {"to": "farm2"})
+        with self.assertRaisesRegex(ValueError, "ends in .py"):
+            server.rename_macro("tower", "main", {"to": "main.py"})
+
+    def test_delete_moves_it_to_the_trash(self):
+        self.assertNotIn("tools/farm.py", server.delete_macro("tower", "tools/farm.py")["macros"])
+        [trashed] = (self.trash / "tower" / "tools").iterdir()
+        self.assertTrue(trashed.name.startswith("farm ") and trashed.name.endswith(".py"))
 
 
 class TestFolders(EditorTest):
@@ -386,6 +429,14 @@ class TestHttp(EditorTest):
         self.assertEqual((status, json.loads(body)["error"]), (200, None))
         status, body = self.request("/api/macro?game=tower&name=main")
         self.assertEqual(json.loads(body), [{"type": "tap", "key": "e"}])
+
+    def test_log(self):
+        with mock.patch.object(log, "_lines", deque()):
+            log.write("main", "hi")
+            log.write("main", "there")
+            [first, second] = json.loads(self.request("/api/log")[1])
+            self.assertEqual((first["file"], first["message"]), ("main", "hi"))
+            self.assertEqual(json.loads(self.request(f"/api/log?after={first['id']}")[1]), [second])
 
     def test_only_json_can_save(self):
         status, _ = self.request("/api/macro?game=tower&name=main", [],

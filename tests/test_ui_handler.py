@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 import macroapp.macro.loader as loader
+import macroapp.script as script
+import macroapp.ui.ui_handler as handler
 from fakes import MockController
 from macroapp.ui.ui_handler import UIHandler
 
@@ -89,6 +91,38 @@ class TestPlay(HandlerTest):
         self.ui.macro.player.ct.corner = None  # Roblox closed
         self.ui.play("tower", "main")
         self.assertIn("couldn't see Roblox", self.until("stopped")["error"])
+
+
+class TestPlayScript(HandlerTest):
+    def setUp(self):
+        super().setUp()
+        for patcher in (mock.patch.object(handler, "MACROS_DIR", self.folder),
+                        mock.patch.object(script, "_controller", MockController())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_script(self, name, text):
+        path = self.folder / "tower" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_plays_main_and_pauses_and_stops(self):
+        self.write_script("farm.py", "from macroapp.script import wait\n\ndef main():\n    wait(5000)\n")
+        self.assertEqual(self.ui.play("tower", "farm.py")["state"], "playing")
+        self.ui.pause()
+        self.until("paused")
+        self.ui.pause()
+        self.until("playing")
+        self.ui.stop()
+        self.assertIsNone(self.until("stopped")["error"])
+
+    def test_error_and_wont_compile(self):
+        self.write_script("farm.py", "def main():\n    1 / 0\n")
+        self.ui.play("tower", "farm.py")
+        self.assertEqual(self.until("stopped")["error"], "line 2: ZeroDivisionError: division by zero")
+        self.write_script("farm.py", "def main(:\n")
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            self.ui.play("tower", "farm.py")
 
 
 if __name__ == "__main__":

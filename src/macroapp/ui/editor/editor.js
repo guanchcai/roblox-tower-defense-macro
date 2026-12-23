@@ -82,10 +82,11 @@ async function okToLeave() {
 
 async function openGame(name, macro) {
   const info = await api("/api/game", {game: name});
-  Object.assign(game, info, {macros: [...info.macros], screens: []});
-  if (!info.macros.includes(macro)) macro = info.macros[0];
-  fillMacros(info.macros, macro);
-  if (info.macros.length) {
+  const macros = info.macros.filter(name => !name.endsWith(".py"));  // Python ones are edited in the app
+  Object.assign(game, info, {macros, screens: []});
+  if (!macros.includes(macro)) macro = macros[0];
+  fillMacros(macros, macro);
+  if (macros.length) {
     await openMacro(name, macro);
   } else {
     workspace.clear();
@@ -110,7 +111,7 @@ async function openMacro(gameName, name) {
   showWindowSize().catch(() => {});  // the size it's made at
   changed = false;
   warned = null;
-  await layOutEvents();
+  await layOutEvents(workspace);
   show(`Opened ${name}`);
   if (window.parent !== window) window.parent.postMessage({type: "opened", game: gameName, name}, location.origin);
 }
@@ -126,26 +127,6 @@ window.openFromApp = run(async (gameName, name) => {
 
 // For the app: the open macro's name if it has unsaved changes, else null
 window.unsavedMacro = () => (open && changed ? open.name : null);
-
-// Puts the event stacks, then the notes, in a column to the right of the
-// macro: files don't keep where blocks are
-async function layOutEvents() {
-  await Blockly.renderManagement.finishQueuedRenders();  // sizes are known once drawn
-  const blocks = workspace.getTopBlocks();
-  const main = blocks.find(block => block.type === "m_start").getBoundingRectangle();
-  const notes = workspace.getTopComments().sort((a, b) => a.getRelativeToSurfaceXY().y - b.getRelativeToSurfaceXY().y);
-  let y = main.top;
-  Blockly.Events.disable();  // not an edit
-  try {
-    for (const item of [...blocks.filter(b => b.type === "m_event"), ...notes]) {
-      const box = item.getBoundingRectangle();
-      item.moveBy(main.right + 60 - box.left, y - box.top);
-      y += box.getHeight() + 40;
-    }
-  } finally {
-    Blockly.Events.enable();
-  }
-}
 
 async function save() {
   if (!open) return;

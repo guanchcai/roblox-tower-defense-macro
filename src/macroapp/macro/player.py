@@ -9,9 +9,10 @@ from enum import Enum, auto
 from typing import Callable
 
 from macroapp.input.controller import Controller
+from macroapp import log
 from macroapp.macro.command import (ActionCommand, Command, CommandType, Event, InputType,
-                                    JumpIfNot, MacroBody, PressType, SetVar, TypeVar, WaitCommand,
-                                    WaitUntil, type_commands)
+                                    JumpIfNot, LogLine, MacroBody, PressType, SetVar, TypeVar,
+                                    WaitCommand, WaitUntil, type_commands)
 from macroapp.macro.conditions import CutOff, background
 from macroapp.macro.reporter import NotFound, NotSet
 
@@ -313,9 +314,14 @@ class MacroPlayer():
                 return self._start_macro(task, cmd.info)
             case CommandType.STOP:
                 return self._leave_macro(task)
+            case CommandType.LOG:
+                self._log(cmd.info, task)
             case other:
                 self._fail(task, f"command {task.pc}: can't play a {other} command")
         return task.pc + 1
+
+    def _log(self, info: LogLine, task: Task):
+        log.write(info.file, info.text if info.var is None else log.shown(task.variables[info.var]))
 
     def _checked_target(self, task: Task, at: int, target: int) -> int:
         """`target` if it's a command of this macro (or its end), else stops the

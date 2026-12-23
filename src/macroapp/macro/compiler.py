@@ -12,6 +12,7 @@ Blocks, besides everything commands_from_dict accepts:
     {"type": "event",        "condition": C, "do": [...]}      only at the top of a file
     {"type": "use_events",   "macro": "shared/disconnected"}  only at the top of a file
     {"type": "stop"}
+    {"type": "log",          "message": "..." or R}   a line in the app's log, under Roblox
 Nothing can come after a forever or a stop in the same list: it would never play.
     {"type": "note",         "text": "..."}       a note for whoever reads it; does nothing
     {"type": "made_at",      "size": "1963x1053"}  the window size its positions are
@@ -64,7 +65,8 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from macroapp.macro.command import (DEFAULT_FIND_MS, Command, CommandType, Event, Jump, JumpIfNot,
-                                    MacroBody, SetVar, StopMacro, WaitCommand, commands_from_dict)
+                                    MacroBody, SetVar, StopMacro, WaitCommand, commands_from_dict,
+                                    log_commands)
 from macroapp.macro.condition_registry import condition_from_entry
 from macroapp.macro.logical_operations import ConditionNot
 from macroapp.macro.settings import load_picked, setting_from_entry
@@ -295,6 +297,10 @@ def _compile_entry(entry, game_folder, name, chain, where):
 
         case "note":
             return []
+
+        case "log":
+            first, *rest = log_commands(entry, game, name)
+            return [first, *(replace(command, joined=True) for command in rest)]
 
         case "made_at":
             if "." in where:
